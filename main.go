@@ -75,7 +75,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			err = writeManifest(stdout, executablePath)
 		}
 	case *cookies != "":
-		_, err = fmt.Fprintln(stdout, "[]")
+		cs, err := readCookies(*cookies)
+		if err == nil {
+			b, _ := json.Marshal(cs)
+			_, err = fmt.Fprintln(stdout, string(b))
+		}
 	case *testDecrypt != "":
 		err = writeError(stdout, "cookie decryption not implemented (T2)")
 	default:
