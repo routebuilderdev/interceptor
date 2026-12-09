@@ -1,0 +1,9 @@
+{
+  "name": "com.interceptor.host",
+  "description": "Interceptor native messaging host for Chrome cookie access",
+  "path": "",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://EXTENSION_ID/"
+  ]
+}
