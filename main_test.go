@@ -44,7 +44,7 @@ func TestWriteManifestProducesChromeHostManifest(t *testing.T) {
 
 func TestCookiesReturnsValidJSONArray(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--cookies", "https://github.com"}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"--cookies", "https://github.com"}, bytes.NewReader(nil), &stdout, &stderr); code != 0 {
 		t.Errorf("run() exit code = %d, want 0; stderr = %q", code, stderr.String())
 	}
 
@@ -60,7 +60,7 @@ func TestCookiesReturnsValidJSONArray(t *testing.T) {
 
 func TestTestDecryptReturnsDecryptedCookiesJSON(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--test-decrypt", "github.com"}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"--test-decrypt", "github.com"}, bytes.NewReader(nil), &stdout, &stderr); code != 0 {
 		t.Errorf("run() exit code = %d, want 0; stderr = %q", code, stderr.String())
 	}
 
@@ -72,19 +72,50 @@ func TestTestDecryptReturnsDecryptedCookiesJSON(t *testing.T) {
 	t.Logf("decrypted cookies = %v", got)
 }
 
+func TestRunServesNativeMessaging(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{name: "no arguments"},
+		{name: "extension origin", args: []string{"chrome-extension://test/"}},
+		{name: "Windows parent window", args: []string{"chrome-extension://test/", "--parent-window=0"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			profileDir := t.TempDir()
+			t.Setenv("HOME", profileDir)
+			t.Setenv("LOCALAPPDATA", profileDir)
+			input := frameForTest([]byte(`{"type":"get_cookies","url":"https://github.com","request_id":"req-run"}`))
+			var stdout, stderr bytes.Buffer
+			if code := run(tt.args, bytes.NewReader(input), &stdout, &stderr); code != 0 {
+				t.Fatalf("run() exit code = %d, want 0; stderr = %q", code, stderr.String())
+			}
+			var got response
+			if err := readMessage(&stdout, &got); err != nil {
+				t.Fatalf("read response: %v", err)
+			}
+			if got.Type != "cookies" || got.RequestID != "req-run" || got.Error != "" {
+				t.Errorf("response = %+v, want cookies/req-run", got)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("unexpected trailing output: %d bytes", stdout.Len())
+			}
+		})
+	}
+}
+
 func TestRunRequiresExactlyOneAction(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
 	}{
-		{name: "missing", args: nil},
 		{name: "conflicting", args: []string{"--manifest", "--cookies", "https://github.com"}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if code := run(tt.args, &stdout, &stderr); code == 0 {
+			if code := run(tt.args, bytes.NewReader(nil), &stdout, &stderr); code == 0 {
 				t.Error("run() succeeded with invalid actions")
 			}
 			if !strings.Contains(stderr.String(), "Usage") {
