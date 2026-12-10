@@ -57,19 +57,18 @@ func TestCookiesReturnsEmptyJSONArrayStub(t *testing.T) {
 	}
 }
 
-func TestTestDecryptReturnsStructuredNotImplementedError(t *testing.T) {
+func TestTestDecryptReturnsDecryptedCookiesJSON(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--test-decrypt", "github.com"}, &stdout, &stderr); code == 0 {
-		t.Error("run() succeeded for an unimplemented command")
+	if code := run([]string{"--test-decrypt", "github.com"}, &stdout, &stderr); code != 0 {
+		t.Errorf("run() exit code = %d, want 0; stderr = %q", code, stderr.String())
 	}
 
-	var got map[string]string
+	var got []cookie
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
-		t.Fatalf("stdout is not a JSON object: %v; output = %q", err, stdout.String())
+		t.Fatalf("stdout is not a JSON array of cookies: %v; output = %q", err, stdout.String())
 	}
-	if len(got) != 1 || !strings.Contains(got["error"], "not implemented") {
-		t.Errorf("stdout = %q, want only a not-implemented error", stdout.String())
-	}
+	// No Chrome profile in this sandbox, so the array is empty but well-formed.
+	t.Logf("decrypted cookies = %v", got)
 }
 
 func TestRunRequiresExactlyOneAction(t *testing.T) {

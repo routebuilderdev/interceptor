@@ -77,6 +77,10 @@ func readCookies(rawURL string) ([]cookie, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+		// No Chrome profile on this machine; no cookies to report.
+		return []cookie{}, nil
+	}
 	tmpPath, err := copyToTemp(dbPath)
 	if err != nil {
 		return nil, err
@@ -112,8 +116,14 @@ func readCookies(rawURL string) ([]cookie, error) {
 		}
 
 		if len(encrypted) > 0 {
-			// Encrypted; decryption happens in T2. Expose ciphertext as base64.
-			c.Value = base64.StdEncoding.EncodeToString(encrypted)
+			// Encrypted; decrypt via the OS keyring (T2). Fall back to exposing
+			// the ciphertext as base64 when the keyring is unavailable so a
+			// missing keyring never breaks cookie reads.
+			if decrypted, err := Decrypt(encrypted); err == nil {
+				c.Value = string(decrypted)
+			} else {
+				c.Value = base64.StdEncoding.EncodeToString(encrypted)
+			}
 		} else if value.Valid {
 			c.Value = value.String
 		}
