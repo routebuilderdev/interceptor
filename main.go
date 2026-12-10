@@ -81,7 +81,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, err = fmt.Fprintln(stdout, string(b))
 		}
 	case *testDecrypt != "":
-		err = writeError(stdout, "cookie decryption not implemented (T2)")
+		cs, err := readCookies(*testDecrypt)
+		if err == nil {
+			b, _ := json.Marshal(cs)
+			_, err = fmt.Fprintln(stdout, string(b))
+		}
 	default:
 		fmt.Fprintln(stderr, "host: action requires an enabled flag and a non-empty value")
 		flags.Usage()
@@ -91,10 +95,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "host: %v\n", err)
 		return 1
 	}
-	if *manifest || *cookies != "" {
-		return 0
-	}
-	return 1
+	return 0
 }
 
 func main() {

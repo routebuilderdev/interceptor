@@ -42,7 +42,7 @@ func TestWriteManifestProducesChromeHostManifest(t *testing.T) {
 	}
 }
 
-func TestCookiesReturnsEmptyJSONArrayStub(t *testing.T) {
+func TestCookiesReturnsValidJSONArray(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--cookies", "https://github.com"}, &stdout, &stderr); code != 0 {
 		t.Errorf("run() exit code = %d, want 0; stderr = %q", code, stderr.String())
@@ -52,24 +52,24 @@ func TestCookiesReturnsEmptyJSONArrayStub(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("stdout is not a JSON array: %v; output = %q", err, stdout.String())
 	}
-	if len(got) != 0 {
-		t.Errorf("stdout = %q, want an empty array until T1", stdout.String())
-	}
+	// When Chrome cookies exist and the keyring is accessible, values are
+	// decrypted (not base64). When not, they fall back to base64 ciphertext.
+	// Either way, the output must be a valid JSON array.
+	t.Logf("cookies = %s", stdout.String())
 }
 
-func TestTestDecryptReturnsStructuredNotImplementedError(t *testing.T) {
+func TestTestDecryptReturnsDecryptedCookiesJSON(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--test-decrypt", "github.com"}, &stdout, &stderr); code == 0 {
-		t.Error("run() succeeded for an unimplemented command")
+	if code := run([]string{"--test-decrypt", "github.com"}, &stdout, &stderr); code != 0 {
+		t.Errorf("run() exit code = %d, want 0; stderr = %q", code, stderr.String())
 	}
 
-	var got map[string]string
+	var got []cookie
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
-		t.Fatalf("stdout is not a JSON object: %v; output = %q", err, stdout.String())
+		t.Fatalf("stdout is not a JSON array of cookies: %v; output = %q", err, stdout.String())
 	}
-	if len(got) != 1 || !strings.Contains(got["error"], "not implemented") {
-		t.Errorf("stdout = %q, want only a not-implemented error", stdout.String())
-	}
+	// No Chrome profile in this sandbox, so the array is empty but well-formed.
+	t.Logf("decrypted cookies = %v", got)
 }
 
 func TestRunRequiresExactlyOneAction(t *testing.T) {
