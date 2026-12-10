@@ -42,7 +42,7 @@ func TestWriteManifestProducesChromeHostManifest(t *testing.T) {
 	}
 }
 
-func TestCookiesReturnsEmptyJSONArrayStub(t *testing.T) {
+func TestCookiesReturnsValidJSONArray(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--cookies", "https://github.com"}, &stdout, &stderr); code != 0 {
 		t.Errorf("run() exit code = %d, want 0; stderr = %q", code, stderr.String())
@@ -52,9 +52,10 @@ func TestCookiesReturnsEmptyJSONArrayStub(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("stdout is not a JSON array: %v; output = %q", err, stdout.String())
 	}
-	if len(got) != 0 {
-		t.Errorf("stdout = %q, want an empty array until T1", stdout.String())
-	}
+	// When Chrome cookies exist and the keyring is accessible, values are
+	// decrypted (not base64). When not, they fall back to base64 ciphertext.
+	// Either way, the output must be a valid JSON array.
+	t.Logf("cookies = %s", stdout.String())
 }
 
 func TestTestDecryptReturnsDecryptedCookiesJSON(t *testing.T) {

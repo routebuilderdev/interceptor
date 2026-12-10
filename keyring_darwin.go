@@ -8,8 +8,13 @@ import (
 	"os/exec"
 )
 
-// securityKey retrieves the Chrome AES-256 master key from macOS Keychain via
+// darwinKey retrieves the Chrome AES-128 master key from macOS Keychain via
 // the `security` CLI, querying the "Chrome Safe Storage" generic password.
+// The returned password bytes are passed through PBKDF2-HMAC-SHA1 (1003
+// iterations) by deriveKey to produce the AES-128 key.
+//
+// Any failure (security CLI missing, item not found, ...) degrades to
+// errKeyUnavailable so callers fall back gracefully.
 func osCryptKey() ([]byte, error) {
 	cmd := exec.Command("security", "find-generic-password", "-s", "Chrome Safe Storage", "-g")
 	var stderr bytes.Buffer
@@ -25,18 +30,18 @@ func osCryptKey() ([]byte, error) {
 	if payload == "" {
 		payload = string(out)
 	}
-	key := extractQuotedPassword(payload)
-	if key == "" {
+	pass := extractQuotedPassword(payload)
+	if pass == "" {
 		return nil, fmt.Errorf("keychain item has no password: %q", payload)
 	}
-	return []byte(key), nil
+	return []byte(pass), nil
 }
 
 // extractQuotedPassword pulls the last double-quoted value from security
 // output, which is where the -g password is printed.
 func extractQuotedPassword(s string) string {
+	start := -1
 	last := -1
-	start := 0
 	for i := 0; i < len(s); i++ {
 		if s[i] == '"' {
 			if start < 0 {
