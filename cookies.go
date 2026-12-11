@@ -13,14 +13,22 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// cookie is the JSON shape returned by --cookies.
+type cookiePartitionKey struct {
+	TopLevelSite         string `json:"topLevelSite"`
+	HasCrossSiteAncestor bool   `json:"hasCrossSiteAncestor"`
+}
+
+// cookie is the JSON shape returned by the CLI and native messaging server.
 type cookie struct {
-	Name     string `json:"name"`
-	Value    string `json:"value"`
-	HttpOnly bool   `json:"httpOnly"`
-	Secure   bool   `json:"secure"`
-	SameSite string `json:"sameSite"`
-	Expires  int64  `json:"expires"`
+	Name         string              `json:"name"`
+	Value        string              `json:"value"`
+	Domain       string              `json:"domain"`
+	Path         string              `json:"path"`
+	Expires      int64               `json:"expires"`
+	Secure       bool                `json:"secure"`
+	HttpOnly     bool                `json:"httpOnly"`
+	SameSite     string              `json:"sameSite"`
+	PartitionKey *cookiePartitionKey `json:"partitionKey"`
 }
 
 // chromeCookiePath returns the Default profile Cookies SQLite for this OS.
@@ -94,7 +102,8 @@ func readCookies(rawURL string) ([]cookie, error) {
 	defer db.Close()
 
 	rows, err := db.Query(`
-		SELECT name, value, encrypted_value, is_secure, is_httponly, expires_utc, samesite
+		SELECT name, value, encrypted_value, is_secure, is_httponly, expires_utc, samesite,
+		       host_key, path, top_frame_site_key, has_cross_site_ancestor
 		FROM cookies
 		WHERE host_key = ? OR host_key = '.' || ?
 		ORDER BY name
@@ -109,9 +118,10 @@ func readCookies(rawURL string) ([]cookie, error) {
 		var c cookie
 		var value sql.NullString
 		var encrypted []byte
-		var isSecure, isHttpOnly int
+		var isSecure, isHttpOnly, hasCrossSiteAncestor int
 		var expires, sameSite int64
-		if err := rows.Scan(&c.Name, &value, &encrypted, &isSecure, &isHttpOnly, &expires, &sameSite); err != nil {
+		var topFrameSiteKey string
+		if err := rows.Scan(&c.Name, &value, &encrypted, &isSecure, &isHttpOnly, &expires, &sameSite, &c.Domain, &c.Path, &topFrameSiteKey, &hasCrossSiteAncestor); err != nil {
 			return nil, fmt.Errorf("scan cookie row: %w", err)
 		}
 
@@ -131,6 +141,12 @@ func readCookies(rawURL string) ([]cookie, error) {
 		c.HttpOnly = isHttpOnly != 0
 		c.SameSite = sameSiteName(sameSite)
 		c.Expires = expires // microseconds since Windows epoch (1601)
+		if topFrameSiteKey != "" {
+			c.PartitionKey = &cookiePartitionKey{
+				TopLevelSite:         topFrameSiteKey,
+				HasCrossSiteAncestor: hasCrossSiteAncestor != 0,
+			}
+		}
 		cookies = append(cookies, c)
 	}
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 //go:embed manifest.template.json
@@ -41,14 +42,22 @@ func writeError(w io.Writer, message string) error {
 	}{Error: message})
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 || strings.HasPrefix(args[0], "chrome-extension://") || strings.HasPrefix(args[0], "--parent-window=") {
+		if err := newNativeServer(readCookies).serve(stdin, stdout); err != nil {
+			fmt.Fprintf(stderr, "host: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
 	flags := flag.NewFlagSet("host", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	manifest := flags.Bool("manifest", false, "write the native messaging host manifest")
 	cookies := flags.String("cookies", "", "return cookies for a URL")
 	testDecrypt := flags.String("test-decrypt", "", "test cookie decryption for a domain")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: host --manifest | --cookies <url> | --test-decrypt <domain>")
+		fmt.Fprintln(stderr, "Usage: host [native messaging arguments] | --manifest | --cookies <url> | --test-decrypt <domain>")
 		flags.PrintDefaults()
 	}
 
@@ -99,5 +108,5 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }

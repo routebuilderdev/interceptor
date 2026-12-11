@@ -3,11 +3,38 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestCookieJSONIncludesNativeMessagingFields(t *testing.T) {
+	input := []byte(`{"name":"session","value":"abc123","domain":".github.com","path":"/","expires":123,"secure":true,"httpOnly":true,"sameSite":"lax","partitionKey":{"topLevelSite":"https://example.com","hasCrossSiteAncestor":true}}`)
+	var c cookie
+	if err := json.Unmarshal(input, &c); err != nil {
+		t.Fatalf("unmarshal cookie: %v", err)
+	}
+	output, err := json.Marshal(c)
+	if err != nil {
+		t.Fatalf("marshal cookie: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("unmarshal output: %v", err)
+	}
+	want := map[string]any{
+		"name": "session", "value": "abc123", "domain": ".github.com",
+		"path": "/", "expires": float64(123), "secure": true,
+		"httpOnly": true, "sameSite": "lax",
+		"partitionKey": map[string]any{"topLevelSite": "https://example.com", "hasCrossSiteAncestor": true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("cookie JSON = %#v, want %#v", got, want)
+	}
+}
 
 func TestWriteMessageUsesNativeEndianUTF8ByteLength(t *testing.T) {
 	value := struct {
