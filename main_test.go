@@ -37,8 +37,8 @@ func TestWriteManifestProducesChromeHostManifest(t *testing.T) {
 	if got.Type != "stdio" {
 		t.Errorf("type = %q, want stdio", got.Type)
 	}
-	if len(got.AllowedOrigins) != 1 || got.AllowedOrigins[0] != "chrome-extension://EXTENSION_ID/" {
-		t.Errorf("allowed_origins = %q, want placeholder origin only", got.AllowedOrigins)
+	if len(got.AllowedOrigins) != 1 || got.AllowedOrigins[0] != "chrome-extension://ibfejfpflmmkmhlejmlahfdmkmlapdem/" {
+		t.Errorf("allowed_origins = %q, want extension development origin only", got.AllowedOrigins)
 	}
 }
 
