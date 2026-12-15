@@ -1,7 +1,4 @@
-import { createNativeRouter, isNativePayload } from "./native-router";
-
-const port = chrome.runtime.connectNative("com.interceptor.host");
-const router = createNativeRouter(port);
+import { isNativePayload } from "./native-router";
 
 function requestId(payload: unknown): string | null {
   if (typeof payload !== "object" || payload === null) return null;
@@ -40,8 +37,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  void router
-    .forward(payload)
+  void chrome.runtime
+    .sendMessage({ type: "native:host", payload })
     .then(sendResponse)
     .catch((error: unknown) => {
       sendResponse({
@@ -51,11 +48,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
     });
   return true;
-});
-
-port.onDisconnect.addListener(() => {
-  console.info(
-    "Native messaging port disconnected",
-    chrome.runtime.lastError?.message ?? "",
-  );
 });

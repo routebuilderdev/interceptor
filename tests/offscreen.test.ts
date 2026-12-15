@@ -7,42 +7,16 @@ type RuntimeListener = (
   sendResponse: SendResponse,
 ) => boolean;
 
-class FakePort {
-  private messageListener: ((message: unknown) => void) | undefined;
-
-  readonly onMessage = {
-    addListener: vi.fn((listener: (message: unknown) => void) => {
-      this.messageListener = listener;
-    }),
-  };
-
-  readonly onDisconnect = {
-    addListener: vi.fn(),
-  };
-
-  readonly postMessage = vi.fn();
-
-  asPort() {
-    return this as unknown as chrome.runtime.Port;
-  }
-
-  emitMessage(message: unknown) {
-    this.messageListener?.(message);
-  }
-}
-
 describe("offscreen native entrypoint", () => {
-  let port: FakePort;
   let listener: RuntimeListener;
-  let connectNative: ReturnType<typeof vi.fn>;
+  let sendMessage: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.resetModules();
-    port = new FakePort();
-    connectNative = vi.fn(() => port.asPort());
+    sendMessage = vi.fn();
     vi.stubGlobal("chrome", {
       runtime: {
-        connectNative,
+        sendMessage,
         lastError: undefined,
         onMessage: {
           addListener: vi.fn((nextListener: RuntimeListener) => {
@@ -57,9 +31,10 @@ describe("offscreen native entrypoint", () => {
     vi.unstubAllGlobals();
   });
 
-  it("connects to the native host and answers valid internal requests", async () => {
+  it("routes valid internal requests through the background native port", async () => {
+    const response = { type: "cookies", request_id: "req-1", cookies: [] };
+    sendMessage.mockResolvedValue(response);
     await import("../src/offscreen");
-    expect(connectNative).toHaveBeenCalledWith("com.interceptor.host");
 
     const payload = { type: "get_cookies", request_id: "req-1" };
     const sendResponse = vi.fn();
@@ -70,13 +45,14 @@ describe("offscreen native entrypoint", () => {
     );
 
     expect(result).toBe(true);
-    expect(port.postMessage).toHaveBeenCalledWith(payload);
-    const response = { type: "cookies", request_id: "req-1", cookies: [] };
-    port.emitMessage(response);
+    expect(sendMessage).toHaveBeenCalledWith({
+      type: "native:host",
+      payload,
+    });
     await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith(response));
   });
 
-  it("rejects a malformed payload without posting to the host", async () => {
+  it("rejects a malformed payload without forwarding it", async () => {
     await import("../src/offscreen");
     const sendResponse = vi.fn();
 
@@ -97,10 +73,10 @@ describe("offscreen native entrypoint", () => {
         error: expect.any(String),
       }),
     );
-    expect(port.postMessage).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it("rejects content-script senders without posting to the host", async () => {
+  it("rejects content-script senders without forwarding them", async () => {
     await import("../src/offscreen");
     const sendResponse = vi.fn();
 
@@ -121,7 +97,7 @@ describe("offscreen native entrypoint", () => {
         error: expect.any(String),
       }),
     );
-    expect(port.postMessage).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it("ignores unrelated runtime messages", async () => {
@@ -130,6 +106,6 @@ describe("offscreen native entrypoint", () => {
 
     expect(listener({ type: "other" }, {}, sendResponse)).toBe(false);
     expect(sendResponse).not.toHaveBeenCalled();
-    expect(port.postMessage).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 });

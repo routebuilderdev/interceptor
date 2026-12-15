@@ -8,6 +8,30 @@ type RuntimeListener = (
 ) => boolean;
 type ActionListener = (tab: chrome.tabs.Tab) => void | Promise<void>;
 
+class FakePort {
+  private messageListener: ((message: unknown) => void) | undefined;
+
+  readonly onMessage = {
+    addListener: vi.fn((listener: (message: unknown) => void) => {
+      this.messageListener = listener;
+    }),
+  };
+
+  readonly onDisconnect = {
+    addListener: vi.fn(),
+  };
+
+  readonly postMessage = vi.fn();
+
+  asPort() {
+    return this as unknown as chrome.runtime.Port;
+  }
+
+  emitMessage(message: unknown) {
+    this.messageListener?.(message);
+  }
+}
+
 describe("background lifecycle", () => {
   let actionListener: ActionListener;
   let runtimeListener: RuntimeListener;
@@ -15,6 +39,8 @@ describe("background lifecycle", () => {
   let createDocument: ReturnType<typeof vi.fn>;
   let openPanel: ReturnType<typeof vi.fn>;
   let sendMessage: ReturnType<typeof vi.fn>;
+  let nativePort: FakePort;
+  let connectNative: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.resetModules();
@@ -28,6 +54,8 @@ describe("background lifecycle", () => {
     createDocument = vi.fn().mockResolvedValue(undefined);
     openPanel = vi.fn().mockResolvedValue(undefined);
     sendMessage = vi.fn();
+    nativePort = new FakePort();
+    connectNative = vi.fn(() => nativePort.asPort());
     vi.stubGlobal("chrome", {
       action: {
         onClicked: {
@@ -39,6 +67,7 @@ describe("background lifecycle", () => {
       offscreen: { createDocument },
       sidePanel: { open: openPanel },
       runtime: {
+        connectNative,
         getContexts,
         getURL: vi.fn((path: string) => `chrome-extension://test/${path}`),
         sendMessage,
@@ -70,6 +99,7 @@ describe("background lifecycle", () => {
     expect(openPanel.mock.invocationCallOrder[0]).toBeLessThan(
       createDocument.mock.invocationCallOrder[0],
     );
+    expect(connectNative).toHaveBeenCalledWith("com.interceptor.host");
   });
 
   it("reuses an existing offscreen document", async () => {
@@ -131,6 +161,29 @@ describe("background lifecycle", () => {
     });
   });
 
+  it("routes offscreen requests through the background native port", async () => {
+    await import("../src/background");
+    const payload = {
+      type: "get_cookies",
+      request_id: "req-1",
+      url: "https://example.com",
+    };
+    const sendResponse = vi.fn();
+
+    const result = runtimeListener(
+      { type: "native:host", payload },
+      {},
+      sendResponse,
+    );
+
+    expect(result).toBe(true);
+    expect(connectNative).toHaveBeenCalledWith("com.interceptor.host");
+    expect(nativePort.postMessage).toHaveBeenCalledWith(payload);
+    const response = { type: "cookies", request_id: "req-1", cookies: [] };
+    nativePort.emitMessage(response);
+    await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith(response));
+  });
+
   it("rejects an invalid native payload without forwarding it", async () => {
     await import("../src/background");
     const sendResponse = vi.fn();
@@ -159,33 +212,36 @@ describe("background lifecycle", () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it("rejects content-script native requests", async () => {
-    await import("../src/background");
-    const sendResponse = vi.fn();
+  it.each(["native", "native:host"])(
+    "rejects content-script %s requests",
+    async (messageType) => {
+      await import("../src/background");
+      const sendResponse = vi.fn();
 
-    const result = runtimeListener(
-      {
-        type: "native",
-        payload: {
-          type: "get_cookies",
-          request_id: "req-1",
-          url: "https://example.com",
+      const result = runtimeListener(
+        {
+          type: messageType,
+          payload: {
+            type: "get_cookies",
+            request_id: "req-1",
+            url: "https://example.com",
+          },
         },
-      },
-      { tab: { id: 1 } as chrome.tabs.Tab },
-      sendResponse,
-    );
+        { tab: { id: 1 } as chrome.tabs.Tab },
+        sendResponse,
+      );
 
-    expect(result).toBe(true);
-    await vi.waitFor(() =>
-      expect(sendResponse).toHaveBeenCalledWith({
-        type: "error",
-        request_id: "req-1",
-        error: expect.any(String),
-      }),
-    );
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
+      expect(result).toBe(true);
+      await vi.waitFor(() =>
+        expect(sendResponse).toHaveBeenCalledWith({
+          type: "error",
+          request_id: "req-1",
+          error: expect.any(String),
+        }),
+      );
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it("ignores unrelated runtime messages", async () => {
     await import("../src/background");

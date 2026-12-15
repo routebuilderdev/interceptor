@@ -10,6 +10,10 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-15-extension-scaffold-design.md` and `handoffs/handoff-text.md`.
 
+## Implementation Amendment
+
+Chromium 156 and Chrome for Testing 160 do not expose `chrome.runtime.connectNative` in offscreen documents. The background therefore owns the lazy native port, and the offscreen document relays `native:forward` to it as `native:host`; Task 2's correlation seam is shared by both contexts. This supersedes the original offscreen-port ownership wording. The smoke test also records the `Ctrl+Shift+I` collision and uses a profile-local user binding to exercise the same action.
+
 ## Global Constraints
 
 - `npm run build` must produce a loadable `dist/` at the repository root.

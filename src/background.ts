@@ -1,7 +1,17 @@
-import { isNativePayload } from "./native-router";
+import { createNativeRouter, isNativePayload } from "./native-router";
 
 const OFFSCREEN_PATH = "offscreen.html";
 let creating: Promise<void> | undefined;
+let nativeRouter: ReturnType<typeof createNativeRouter> | undefined;
+
+function ensureNativeRouter() {
+  if (!nativeRouter) {
+    nativeRouter = createNativeRouter(
+      chrome.runtime.connectNative("com.interceptor.host"),
+    );
+  }
+  return nativeRouter;
+}
 
 export async function ensureOffscreenDocument(): Promise<void> {
   const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_PATH);
@@ -15,7 +25,7 @@ export async function ensureOffscreenDocument(): Promise<void> {
     creating = chrome.offscreen.createDocument({
       url: OFFSCREEN_PATH,
       reasons: ["WORKERS"],
-      justification: "Maintain the native messaging port and route native host messages.",
+      justification: "Route native host messages between extension contexts.",
     });
   }
 
@@ -29,6 +39,7 @@ export async function ensureOffscreenDocument(): Promise<void> {
 export async function openInterceptor(tab: chrome.tabs.Tab): Promise<void> {
   await chrome.sidePanel.open({ windowId: tab.windowId });
   await ensureOffscreenDocument();
+  ensureNativeRouter();
 }
 
 function requestId(payload: unknown): string | null {
@@ -43,13 +54,9 @@ function errorMessage(error: unknown): string {
 
 chrome.action.onClicked.addListener(openInterceptor);
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (
-    typeof message !== "object" ||
-    message === null ||
-    (message as Record<string, unknown>).type !== "native"
-  ) {
-    return false;
-  }
+  if (typeof message !== "object" || message === null) return false;
+  const messageType = (message as Record<string, unknown>).type;
+  if (messageType !== "native" && messageType !== "native:host") return false;
 
   const payload = (message as Record<string, unknown>).payload;
   if (sender.tab) {
@@ -69,17 +76,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  void ensureOffscreenDocument()
-    .then(() =>
-      chrome.runtime.sendMessage({ type: "native:forward", payload }),
-    )
-    .then(sendResponse)
-    .catch((error: unknown) => {
-      sendResponse({
-        type: "error",
-        request_id: payload.request_id,
-        error: errorMessage(error),
-      });
+  const request =
+    messageType === "native:host"
+      ? ensureNativeRouter().forward(payload)
+      : ensureOffscreenDocument().then(() => {
+          ensureNativeRouter();
+          return chrome.runtime.sendMessage({
+            type: "native:forward",
+            payload,
+          });
+        });
+
+  void request.then(sendResponse).catch((error: unknown) => {
+    sendResponse({
+      type: "error",
+      request_id: payload.request_id,
+      error: errorMessage(error),
     });
+  });
   return true;
 });

@@ -2,14 +2,14 @@
 
 ## Intent
 
-Add the smallest loadable Manifest V3 extension that opens an empty React side panel, maintains a native-messaging connection through an offscreen document, and opens a Dexie database. This supplies the seams needed by the later capture, rules, and native-port tickets without implementing those tickets.
+Add the smallest loadable Manifest V3 extension that opens an empty React side panel, maintains a native-messaging connection through an offscreen routing bridge and background-owned port, and opens a Dexie database. This supplies the seams needed by the later capture, rules, and native-port tickets without implementing those tickets.
 
 ## Goals
 
 - Run `npm run build` at the repository root and produce a Chrome-loadable `dist/` extension.
 - Open `sidepanel.html` from both the toolbar action and the suggested `Ctrl+Shift+I` shortcut.
-- Create at most one offscreen document and connect it to `com.interceptor.host`.
-- Route native requests and correlated responses between extension pages and the offscreen native port.
+- Create at most one offscreen document and connect the background to `com.interceptor.host` lazily.
+- Route native requests and correlated responses between extension pages, the offscreen bridge, and the background native port.
 - Open a Dexie database with auto-incrementing `captures`, `rules`, and `settings` stores.
 - Verify behavior with Vitest seam tests and a real Chromium smoke test.
 
@@ -49,7 +49,7 @@ A committed public manifest `key` pins the unpacked development extension ID. Th
 
 Chrome's reserved `_execute_action` command invokes the same action path as the toolbar icon. The action listener opens the current window's side panel first, preserving the user gesture, then ensures the offscreen document exists. Native requests also ensure it exists before forwarding.
 
-A small shared offscreen setup function uses `runtime.getContexts()` and a shared creation promise to prevent duplicate documents. The offscreen reason is `WORKERS`, with a justification describing native-port routing; Chrome has no native-messaging-specific offscreen reason.
+A small shared offscreen setup function uses `runtime.getContexts()` and a shared creation promise to prevent duplicate documents. The offscreen reason is `WORKERS`, with a justification describing native-message routing; Chrome has no native-messaging-specific offscreen reason.
 
 The React/Tailwind shell has accessible Captures, Rules, and Settings tab controls with empty states. Opening the panel also opens the Dexie database.
 
@@ -57,7 +57,9 @@ The React/Tailwind shell has accessible Captures, Rules, and Settings tab contro
 
 Extension pages send `{type: "native", payload}` to the background. The background creates the offscreen document if needed and sends a distinct `{type: "native:forward", payload}` message, preventing double handling when multiple contexts receive the original message.
 
-The offscreen document owns the native port. It forwards valid native payloads and correlates responses by `request_id` using a small pending-request map. Listeners return literal `true` for asynchronous responses. Invalid or disconnected requests receive an error response. Disconnect diagnostics are retained, but reconnect behavior is deferred to T4.
+The offscreen document validates `native:forward` messages and relays them to the background as `native:host`. The background owns the native port because Chromium 156 and Chrome for Testing 160 both throw `chrome.runtime.connectNative is not a function` in offscreen documents. A shared pending-request map correlates native responses by `request_id`. Listeners return literal `true` for asynchronous responses, and invalid or disconnected requests receive an error response. The port starts lazily from the action or a native request; reconnect behavior is deferred to T4.
+
+This amendment preserves the handoff's offscreen message-routing role while moving only the unsupported native API call. It cannot literally satisfy offscreen `connectNative` on the tested browser versions.
 
 ### IndexedDB
 
