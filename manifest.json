@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Interceptor",
+  "version": "0.1.0",
+  "description": "Capture and replay HTTP requests with full cookie context.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzK4b9NcXO6gNeMvxzEGs36OvmfBsdvIyil6BBB7lhl0ynEEM9jb7rJhe0glyj7VHUmCLPHi2dhHwqEkWFxMATxaiScWo6VDCEqItXaRZ49Mh2F/+QF88Poo1hgdlNBSfi9hZkGgly1Nwd0VVOoWzNaR9YRdy5VU+rg3EFGd/vl5Xhjpl0odDpR9xBW+mPopX+W910X7WNzUx2CRNkwEzOne6N6OC44eKrEvkbTDz7VgUarAV9oNxhD5iDxeUEF2DdKIj1YVIrYOcW2O7P2ORm69lpm+arkhJjIr/safpqyj/espVF2rVjvJxZz5SfSEk3UBsNnSHQKsCmXH4nej9zQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "cookies",
+    "declarativeNetRequest",
+    "offscreen",
+    "sidePanel",
+    "storage",
+    "activeTab",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "src/background.ts",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open Interceptor"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+I"
+      }
+    }
+  }
+}

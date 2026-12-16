@@ -1,8 +1,37 @@
-# Interceptor Native Host
+# Interceptor
 
-Native messaging host for `com.interceptor.host`. It provides a persistent stdio server with a 30-second cookie cache, CLI cookie reads, Chrome cookie decryption, a manifest generator, and a length-prefixed JSON codec.
+Interceptor combines a Manifest V3 extension with the `com.interceptor.host` native messaging host. The host provides a persistent stdio server with a 30-second cookie cache, CLI cookie reads, Chrome cookie decryption, a manifest generator, and a length-prefixed JSON codec.
 
-## Build
+## Extension
+
+Install and build the extension from the repository root:
+
+```sh
+npm install
+npm run build
+```
+
+Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `dist/`. The toolbar action opens the side panel. `manifest.json` suggests `Ctrl+Shift+I` for the same action, but Chromium reserves that combination for developer tools on some versions; if the shortcut is blank in `chrome://extensions/shortcuts`, assign an available combination there.
+
+The background service worker owns the native port because Chromium does not expose `chrome.runtime.connectNative` in offscreen documents (verified on Chromium 156 and Chrome for Testing 160). The offscreen document remains the routing bridge: extension pages send `native` to the background, the background sends `native:forward` to the offscreen document, and the document sends `native:host` to the background-owned port.
+
+Run unit and type checks with:
+
+```sh
+npm test
+npm run typecheck
+```
+
+The Chromium smoke test requires Linux, a display, `xdotool`, and Playwright Chromium. It registers the host only inside its disposable profile, checks the actual side-panel and offscreen contexts, exercises tabs and IndexedDB, and verifies a correlated native-host response. When `Ctrl+Shift+I` is unavailable, it uses a profile-local `Ctrl+Shift+Y` user binding and records the collision.
+
+```sh
+PLAYWRIGHT_BROWSERS_PATH=0 npx playwright install chromium
+PLAYWRIGHT_BROWSERS_PATH=0 npm run test:e2e
+```
+
+To use system Chromium instead, run `CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e`.
+
+## Native host build
 
 Go 1.27 or newer is required.
 
@@ -34,7 +63,7 @@ make cross-build
 - `--test-decrypt` prints matching cookies after the same OS-keyring decryption path used by the server; decryption failures fall back to base64 ciphertext.
 - Empty or conflicting action flags print usage to stderr and exit with status 2. Running without an action starts the stdio server instead.
 
-The manifest's `allowed_origins` intentionally contains `chrome-extension://EXTENSION_ID/`. Replace `EXTENSION_ID` in `manifest.template.json` when T-Ext supplies the real Chrome extension ID, then rebuild and regenerate the manifest. Regenerate it after moving the executable as well, because `path` is absolute.
+The extension's development ID is `ibfejfpflmmkmhlejmlahfdmkmlapdem`, pinned by the public `key` in `manifest.json`. The host manifest's `allowed_origins` contains the matching `chrome-extension://ibfejfpflmmkmhlejmlahfdmkmlapdem/` origin. Regenerate the host manifest after moving the executable because `path` is absolute.
 
 ## Native messaging protocol
 
