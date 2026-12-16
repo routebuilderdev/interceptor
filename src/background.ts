@@ -6,7 +6,7 @@ let nativeRouter: ReturnType<typeof createNativeRouter> | undefined;
 
 function ensureNativeRouter() {
   if (!nativeRouter) {
-    nativeRouter = createNativeRouter(
+    nativeRouter = createNativeRouter(() =>
       chrome.runtime.connectNative("com.interceptor.host"),
     );
   }

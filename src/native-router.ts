@@ -20,24 +20,42 @@ interface PendingRequest {
   reject: (reason: unknown) => void;
 }
 
-export function createNativeRouter(port: chrome.runtime.Port) {
+export function createNativeRouter(connect: () => chrome.runtime.Port) {
   const pending = new Map<string, PendingRequest>();
+  let port: chrome.runtime.Port | undefined;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
-  port.onMessage.addListener((message: unknown) => {
-    if (typeof message !== "object" || message === null) return;
-    const requestId = (message as Record<string, unknown>).request_id;
-    if (typeof requestId !== "string") return;
-    const request = pending.get(requestId);
-    if (!request) return;
-    pending.delete(requestId);
-    request.resolve(message);
-  });
+  function connectPort() {
+    const nextPort = connect();
+    port = nextPort;
 
-  port.onDisconnect.addListener(() => {
-    const error = new Error("Native messaging host disconnected");
-    for (const request of pending.values()) request.reject(error);
-    pending.clear();
-  });
+    nextPort.onMessage.addListener((message: unknown) => {
+      if (port !== nextPort) return;
+      if (typeof message !== "object" || message === null) return;
+      const requestId = (message as Record<string, unknown>).request_id;
+      if (typeof requestId !== "string") return;
+      const request = pending.get(requestId);
+      if (!request) return;
+      pending.delete(requestId);
+      request.resolve(message);
+    });
+
+    nextPort.onDisconnect.addListener(() => {
+      if (port !== nextPort) return;
+      port = undefined;
+      const error = new Error("Native messaging host disconnected");
+      for (const request of pending.values()) request.reject(error);
+      pending.clear();
+      if (!reconnectTimer) {
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = undefined;
+          connectPort();
+        }, 200);
+      }
+    });
+  }
+
+  connectPort();
 
   return {
     forward(payload: NativePayload): Promise<unknown> {
@@ -50,6 +68,7 @@ export function createNativeRouter(port: chrome.runtime.Port) {
       return new Promise((resolve, reject) => {
         pending.set(payload.request_id, { resolve, reject });
         try {
+          if (!port) throw new Error("Native messaging host disconnected");
           port.postMessage(payload);
         } catch (error) {
           pending.delete(payload.request_id);

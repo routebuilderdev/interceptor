@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type MessageListener = (message: unknown) => void;
 type DisconnectListener = () => void;
@@ -39,10 +39,17 @@ class FakePort {
 
 async function createRouter(port: FakePort) {
   const { createNativeRouter } = await import("../src/native-router");
-  return createNativeRouter(port.asPort());
+  return createNativeRouter(() => port.asPort());
 }
 
 describe("native router", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it("correlates concurrent responses that arrive out of order", async () => {
     const port = new FakePort();
     const router = await createRouter(port);
@@ -122,5 +129,29 @@ describe("native router", () => {
 
     await expect(first).rejects.toThrow("Native messaging host disconnected");
     await expect(second).rejects.toThrow("Native messaging host disconnected");
+  });
+
+  it("reconnects 200 milliseconds after the native port disconnects", async () => {
+    vi.useFakeTimers();
+    const firstPort = new FakePort();
+    const secondPort = new FakePort();
+    const ports = [firstPort, secondPort];
+    const connect = vi.fn(() => ports.shift()!.asPort());
+    const { createNativeRouter } = await import("../src/native-router");
+    const router = createNativeRouter(connect);
+    const pending = router.forward({
+      type: "get_cookies",
+      request_id: "req-1",
+    });
+
+    firstPort.emitDisconnect();
+
+    await expect(pending).rejects.toThrow(
+      "Native messaging host disconnected",
+    );
+    await vi.advanceTimersByTimeAsync(199);
+    expect(connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connect).toHaveBeenCalledTimes(2);
   });
 });

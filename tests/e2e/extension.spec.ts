@@ -119,11 +119,19 @@ test("loads the extension and connects its panel, database, and native host", as
     const nativeManifest = JSON.parse(
       readFileSync(path.join(root, "manifest.template.json"), "utf8"),
     ) as { path: string };
-    nativeManifest.path = path.join(
+    const hostBinary = path.join(
       root,
       ".tools",
       `interceptor-host${process.platform === "win32" ? ".exe" : ""}`,
     );
+    const nativePidPath = path.join(profile, "native-host.pid");
+    const nativeWrapper = path.join(profile, "native-host-wrapper.sh");
+    writeFileSync(
+      nativeWrapper,
+      `#!/bin/sh\nprintf '%s\\n' "$$" > ${JSON.stringify(nativePidPath)}\nexec ${JSON.stringify(hostBinary)} "$@"\n`,
+      { mode: 0o700 },
+    );
+    nativeManifest.path = nativeWrapper;
     writeFileSync(
       path.join(nativeDirectory, "com.interceptor.host.json"),
       JSON.stringify(nativeManifest, null, 2),
@@ -226,6 +234,57 @@ test("loads the extension and connects its panel, database, and native host", as
       request_id: "smoke-1",
       error: "get_cookies requires a URL",
     });
+
+    const firstNativePid = Number(readFileSync(nativePidPath, "utf8"));
+    process.kill(firstNativePid, "SIGTERM");
+    await expect
+      .poll(() => Number(readFileSync(nativePidPath, "utf8")))
+      .not.toBe(firstNativePid);
+
+    const reconnectedResponse = await panelPage.evaluate(() =>
+      chrome.runtime.sendMessage({
+        type: "native",
+        payload: {
+          type: "get_cookies",
+          request_id: "smoke-reconnected",
+          url: "",
+        },
+      }),
+    );
+    expect(reconnectedResponse).toEqual({
+      type: "error",
+      request_id: "smoke-reconnected",
+      error: "get_cookies requires a URL",
+    });
+
+    const cdp = await activeContext.newCDPSession(page);
+    const targets = await cdp.send("Target.getTargets");
+    const workerTarget = targets.targetInfos.find(
+      (target) =>
+        target.type === "service_worker" && target.url === serviceWorker.url(),
+    );
+    if (!workerTarget) throw new Error("Extension worker target was not found");
+    await cdp.send("Target.closeTarget", { targetId: workerTarget.targetId });
+
+    const workerRecoveryResponse = await panelPage.evaluate(() =>
+      chrome.runtime.sendMessage({
+        type: "native",
+        payload: {
+          type: "get_cookies",
+          request_id: "smoke-worker-restart",
+          url: "",
+        },
+      }),
+    );
+    expect(workerRecoveryResponse).toEqual({
+      type: "error",
+      request_id: "smoke-worker-restart",
+      error: "get_cookies requires a URL",
+    });
+    serviceWorker = await extensionServiceWorker(activeContext);
+    await expect
+      .poll(() => extensionContextCount(serviceWorker, "offscreen.html"))
+      .toBe(1);
     expect(browserErrors).toEqual([]);
   } finally {
     await context?.close();
