@@ -45,9 +45,11 @@ async function createRouter(port: FakePort) {
 describe("native router", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.stubGlobal("chrome", { runtime: { lastError: undefined } });
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
   it("correlates concurrent responses that arrive out of order", async () => {
@@ -153,5 +155,163 @@ describe("native router", () => {
     expect(connect).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it("resets backoff after a port remains stable for 1000 milliseconds", async () => {
+    const firstPort = new FakePort();
+    const secondPort = new FakePort();
+    const thirdPort = new FakePort();
+    const fourthPort = new FakePort();
+    const ports = [firstPort, secondPort, thirdPort, fourthPort];
+    const connect = vi.fn(() => ports.shift()!.asPort());
+    const { createNativeRouter } = await import("../src/native-router");
+
+    void createNativeRouter(connect);
+    firstPort.emitDisconnect();
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(500);
+    secondPort.emitDisconnect();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(connect).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    thirdPort.emitDisconnect();
+    await vi.advanceTimersByTimeAsync(199);
+    expect(connect).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connect).toHaveBeenCalledTimes(4);
+  });
+
+  it("applies capped backoff when native connections fail", async () => {
+    const connect = vi.fn(() => {
+      throw new Error("host unavailable");
+    });
+    const { createNativeRouter } = await import("../src/native-router");
+
+    void createNativeRouter(connect);
+
+    let attempts = 1;
+    expect(connect).toHaveBeenCalledTimes(attempts);
+    for (const delay of [200, 1000, 3000, 5000, 5000]) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(connect).toHaveBeenCalledTimes(attempts);
+      await vi.advanceTimersByTimeAsync(1);
+      attempts += 1;
+      expect(connect).toHaveBeenCalledTimes(attempts);
+    }
+  });
+
+  it("shares one immediate reconnect between concurrent callers", async () => {
+    const firstPort = new FakePort();
+    const secondPort = new FakePort();
+    const ports = [firstPort, secondPort];
+    const connect = vi.fn(() => ports.shift()!.asPort());
+    const { createNativeRouter } = await import("../src/native-router");
+    const router = createNativeRouter(connect);
+    firstPort.emitDisconnect();
+    const firstPayload = { type: "get_cookies", request_id: "req-1" };
+    const secondPayload = { type: "get_cookies", request_id: "req-2" };
+
+    const first = router.forward(firstPayload);
+    const second = router.forward(secondPayload);
+    void first.catch(() => undefined);
+    void second.catch(() => undefined);
+
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(secondPort.postMessage).toHaveBeenNthCalledWith(1, firstPayload);
+    expect(secondPort.postMessage).toHaveBeenNthCalledWith(2, secondPayload);
+    const firstResponse = {
+      type: "cookies",
+      request_id: "req-1",
+      cookies: [],
+    };
+    const secondResponse = {
+      type: "cookies",
+      request_id: "req-2",
+      cookies: [],
+    };
+    secondPort.emitMessage(secondResponse);
+    await expect(second).resolves.toEqual(secondResponse);
+    secondPort.emitMessage(firstResponse);
+    await expect(first).resolves.toEqual(firstResponse);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads disconnect diagnostics before ignoring stale port events", async () => {
+    const readLastError = vi.fn(() => ({ message: "stale disconnect" }));
+    vi.stubGlobal("chrome", {
+      runtime: {
+        get lastError() {
+          return readLastError();
+        },
+      },
+    });
+    const firstPort = new FakePort();
+    const secondPort = new FakePort();
+    const ports = [firstPort, secondPort];
+    const connect = vi.fn(() => ports.shift()!.asPort());
+    const { createNativeRouter } = await import("../src/native-router");
+    const router = createNativeRouter(connect);
+    firstPort.emitDisconnect();
+    const pending = router.forward({
+      type: "get_cookies",
+      request_id: "current",
+    });
+    void pending.catch(() => undefined);
+
+    firstPort.emitDisconnect();
+
+    expect(readLastError).toHaveBeenCalledTimes(2);
+    secondPort.emitMessage({
+      type: "cookies",
+      request_id: "current",
+      cookies: [],
+    });
+    await expect(pending).resolves.toEqual({
+      type: "cookies",
+      request_id: "current",
+      cookies: [],
+    });
+  });
+
+  it("ignores stale port events after reconnecting", async () => {
+    const firstPort = new FakePort();
+    const secondPort = new FakePort();
+    const ports = [firstPort, secondPort];
+    const connect = vi.fn(() => ports.shift()!.asPort());
+    const { createNativeRouter } = await import("../src/native-router");
+    const router = createNativeRouter(connect);
+    firstPort.emitDisconnect();
+    const pending = router.forward({
+      type: "get_cookies",
+      request_id: "current",
+    });
+    let settled = false;
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+
+    firstPort.emitMessage({
+      type: "cookies",
+      request_id: "current",
+      cookies: ["stale"],
+    });
+    firstPort.emitDisconnect();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    const response = {
+      type: "cookies",
+      request_id: "current",
+      cookies: [],
+    };
+    secondPort.emitMessage(response);
+    await expect(pending).resolves.toEqual(response);
   });
 });
