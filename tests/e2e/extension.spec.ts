@@ -93,6 +93,7 @@ function seedShortcutRemap(profile: string): void {
 test.skip(process.platform !== "linux", "Native-input smoke test requires Linux");
 
 test("loads the extension and connects its panel, database, and native host", async () => {
+  if (process.env.NATIVE_IDLE_SOAK === "1") test.setTimeout(11 * 60 * 1000);
   mkdirSync(path.join(root, ".test-results"), { recursive: true });
   const profile = mkdtempSync(
     path.join(root, ".test-results", "chromium-profile-"),
@@ -285,6 +286,27 @@ test("loads the extension and connects its panel, database, and native host", as
     await expect
       .poll(() => extensionContextCount(serviceWorker, "offscreen.html"))
       .toBe(1);
+
+    if (process.env.NATIVE_IDLE_SOAK === "1") {
+      const idleNativePid = Number(readFileSync(nativePidPath, "utf8"));
+      await new Promise((resolve) => setTimeout(resolve, 600_000));
+      expect(Number(readFileSync(nativePidPath, "utf8"))).toBe(idleNativePid);
+      const idleResponse = await panelPage.evaluate(() =>
+        chrome.runtime.sendMessage({
+          type: "native",
+          payload: {
+            type: "get_cookies",
+            request_id: "smoke-idle",
+            url: "",
+          },
+        }),
+      );
+      expect(idleResponse).toEqual({
+        type: "error",
+        request_id: "smoke-idle",
+        error: "get_cookies requires a URL",
+      });
+    }
     expect(browserErrors).toEqual([]);
   } finally {
     await context?.close();
