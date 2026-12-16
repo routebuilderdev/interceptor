@@ -29,6 +29,7 @@ export function createNativeRouter(connect: () => chrome.runtime.Port) {
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectAttempt = 0;
+  let connectionAttemptFailed = false;
 
   function scheduleReconnect() {
     if (reconnectTimer) return;
@@ -39,6 +40,7 @@ export function createNativeRouter(connect: () => chrome.runtime.Port) {
     reconnectAttempt += 1;
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined;
+      connectionAttemptFailed = false;
       connectPort();
     }, delay);
   }
@@ -48,9 +50,11 @@ export function createNativeRouter(connect: () => chrome.runtime.Port) {
     try {
       nextPort = connect();
     } catch {
+      connectionAttemptFailed = true;
       scheduleReconnect();
       return;
     }
+    connectionAttemptFailed = false;
     port = nextPort;
     if (stableTimer) clearTimeout(stableTimer);
     stableTimer = setTimeout(() => {
@@ -76,6 +80,7 @@ export function createNativeRouter(connect: () => chrome.runtime.Port) {
       if (stableTimer) clearTimeout(stableTimer);
       stableTimer = undefined;
       port = undefined;
+      connectionAttemptFailed = false;
       const error = new Error("Native messaging host disconnected");
       for (const request of pending.values()) request.reject(error);
       pending.clear();
@@ -97,6 +102,9 @@ export function createNativeRouter(connect: () => chrome.runtime.Port) {
         pending.set(payload.request_id, { resolve, reject });
         try {
           if (!port) {
+            if (connectionAttemptFailed) {
+              throw new Error("Native messaging host disconnected");
+            }
             if (reconnectTimer) {
               clearTimeout(reconnectTimer);
               reconnectTimer = undefined;

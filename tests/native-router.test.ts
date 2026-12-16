@@ -201,6 +201,28 @@ describe("native router", () => {
     }
   });
 
+  it("shares one failed immediate reconnect between concurrent callers", async () => {
+    const firstPort = new FakePort();
+    let attempts = 0;
+    const connect = vi.fn(() => {
+      attempts += 1;
+      if (attempts === 1) return firstPort.asPort();
+      throw new Error("host unavailable");
+    });
+    const { createNativeRouter } = await import("../src/native-router");
+    const router = createNativeRouter(connect);
+    firstPort.emitDisconnect();
+
+    const first = router.forward({ type: "get_cookies", request_id: "req-1" });
+    const second = router.forward({ type: "get_cookies", request_id: "req-2" });
+
+    await expect(first).rejects.toThrow("Native messaging host disconnected");
+    await expect(second).rejects.toThrow("Native messaging host disconnected");
+    expect(connect).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(connect).toHaveBeenCalledTimes(3);
+  });
+
   it("shares one immediate reconnect between concurrent callers", async () => {
     const firstPort = new FakePort();
     const secondPort = new FakePort();
