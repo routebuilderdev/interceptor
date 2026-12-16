@@ -45,7 +45,7 @@ export async function openInterceptor(tab: chrome.tabs.Tab): Promise<void> {
 function requestId(payload: unknown): string | null {
   if (typeof payload !== "object" || payload === null) return null;
   const value = (payload as Record<string, unknown>).request_id;
-  return typeof value === "string" && value.length > 0 ? value : null;
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
 function errorMessage(error: unknown): string {

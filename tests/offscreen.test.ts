@@ -52,29 +52,32 @@ describe("offscreen native entrypoint", () => {
     await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith(response));
   });
 
-  it("rejects a malformed payload without forwarding it", async () => {
-    await import("../src/offscreen");
-    const sendResponse = vi.fn();
+  it.each(["", "   "])(
+    "rejects a malformed payload with request ID %j without forwarding it",
+    async (requestId) => {
+      await import("../src/offscreen");
+      const sendResponse = vi.fn();
 
-    const result = listener(
-      {
-        type: "native:forward",
-        payload: { type: "get_cookies", request_id: "" },
-      },
-      {},
-      sendResponse,
-    );
+      const result = listener(
+        {
+          type: "native:forward",
+          payload: { type: "get_cookies", request_id: requestId },
+        },
+        {},
+        sendResponse,
+      );
 
-    expect(result).toBe(true);
-    await vi.waitFor(() =>
-      expect(sendResponse).toHaveBeenCalledWith({
-        type: "error",
-        request_id: null,
-        error: expect.any(String),
-      }),
-    );
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
+      expect(result).toBe(true);
+      await vi.waitFor(() =>
+        expect(sendResponse).toHaveBeenCalledWith({
+          type: "error",
+          request_id: null,
+          error: expect.any(String),
+        }),
+      );
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects content-script senders without forwarding them", async () => {
     await import("../src/offscreen");

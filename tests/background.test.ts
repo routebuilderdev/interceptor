@@ -184,33 +184,36 @@ describe("background lifecycle", () => {
     await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith(response));
   });
 
-  it("rejects an invalid native payload without forwarding it", async () => {
-    await import("../src/background");
-    const sendResponse = vi.fn();
+  it.each(["", "   "])(
+    "rejects an invalid native payload with request ID %j without forwarding it",
+    async (requestId) => {
+      await import("../src/background");
+      const sendResponse = vi.fn();
 
-    const result = runtimeListener(
-      {
-        type: "native",
-        payload: {
-          type: "get_cookies",
-          request_id: "",
-          url: "https://example.com",
+      const result = runtimeListener(
+        {
+          type: "native",
+          payload: {
+            type: "get_cookies",
+            request_id: requestId,
+            url: "https://example.com",
+          },
         },
-      },
-      {},
-      sendResponse,
-    );
+        {},
+        sendResponse,
+      );
 
-    expect(result).toBe(true);
-    await vi.waitFor(() =>
-      expect(sendResponse).toHaveBeenCalledWith({
-        type: "error",
-        request_id: null,
-        error: expect.any(String),
-      }),
-    );
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
+      expect(result).toBe(true);
+      await vi.waitFor(() =>
+        expect(sendResponse).toHaveBeenCalledWith({
+          type: "error",
+          request_id: null,
+          error: expect.any(String),
+        }),
+      );
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["native", "native:host"])(
     "rejects content-script %s requests",
