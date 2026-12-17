@@ -15,6 +15,7 @@ describe("extension manifest", () => {
     expect(manifest.permissions).toEqual([
       "cookies",
       "declarativeNetRequest",
+      "webRequest",
       "offscreen",
       "sidePanel",
       "storage",

@@ -8,6 +8,7 @@
   "permissions": [
     "cookies",
     "declarativeNetRequest",
+    "webRequest",
     "offscreen",
     "sidePanel",
     "storage",

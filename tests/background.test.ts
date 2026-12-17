@@ -7,6 +7,23 @@ type RuntimeListener = (
   sendResponse: SendResponse,
 ) => boolean;
 type ActionListener = (tab: chrome.tabs.Tab) => void | Promise<void>;
+type WebRequestListener = (details: any) => void | Promise<void>;
+
+function requestDetails(requestId: string, url: string) {
+  return {
+    requestId,
+    url,
+    method: "POST",
+    tabId: 7,
+    frameId: 0,
+    parentFrameId: -1,
+    initiator: "https://app.test",
+    timeStamp: 1000,
+    type: "xmlhttprequest" as const,
+    documentLifecycle: "active" as const,
+    frameType: "outermost_frame" as const,
+  };
+}
 
 class FakePort {
   private messageListener: ((message: unknown) => void) | undefined;
@@ -41,6 +58,16 @@ describe("background lifecycle", () => {
   let sendMessage: ReturnType<typeof vi.fn>;
   let nativePort: FakePort;
   let connectNative: ReturnType<typeof vi.fn>;
+  let updateDynamicRules: ReturnType<typeof vi.fn>;
+  let isRegexSupported: ReturnType<typeof vi.fn>;
+  let storageGet: ReturnType<typeof vi.fn>;
+  let storageSet: ReturnType<typeof vi.fn>;
+  let storedRules: unknown[];
+  let webRequestListeners: Record<string, WebRequestListener>;
+  let webRequestEvents: Record<
+    string,
+    { addListener: ReturnType<typeof vi.fn> }
+  >;
 
   beforeEach(() => {
     vi.resetModules();
@@ -56,6 +83,23 @@ describe("background lifecycle", () => {
     sendMessage = vi.fn();
     nativePort = new FakePort();
     connectNative = vi.fn(() => nativePort.asPort());
+    updateDynamicRules = vi.fn().mockResolvedValue(undefined);
+    isRegexSupported = vi.fn().mockResolvedValue({ isSupported: true });
+    storedRules = [];
+    storageGet = vi.fn(async () => ({ rules: storedRules }));
+    storageSet = vi.fn(async (items: { rules: unknown[] }) => {
+      storedRules = items.rules;
+    });
+    webRequestListeners = {};
+    webRequestEvents = {};
+    const webRequestEvent = (name: string) => {
+      webRequestEvents[name] = {
+        addListener: vi.fn((listener: WebRequestListener) => {
+          webRequestListeners[name] = listener;
+        }),
+      };
+      return webRequestEvents[name];
+    };
     vi.stubGlobal("chrome", {
       action: {
         onClicked: {
@@ -66,6 +110,15 @@ describe("background lifecycle", () => {
       },
       offscreen: { createDocument },
       sidePanel: { open: openPanel },
+      declarativeNetRequest: { updateDynamicRules, isRegexSupported },
+      storage: { local: { get: storageGet, set: storageSet } },
+      webRequest: {
+        onBeforeRequest: webRequestEvent("beforeRequest"),
+        onSendHeaders: webRequestEvent("sendHeaders"),
+        onBeforeRedirect: webRequestEvent("beforeRedirect"),
+        onCompleted: webRequestEvent("completed"),
+        onErrorOccurred: webRequestEvent("errorOccurred"),
+      },
       runtime: {
         connectNative,
         getContexts,
@@ -283,4 +336,202 @@ describe("background lifecycle", () => {
       }),
     );
   });
+
+  it("registers non-blocking webRequest listeners with full request details", async () => {
+    await import("../src/background");
+
+    expect(webRequestEvents.beforeRequest.addListener).toHaveBeenCalledWith(
+      expect.any(Function),
+      { urls: ["<all_urls>"] },
+      ["requestBody", "extraHeaders"],
+    );
+    expect(webRequestEvents.sendHeaders.addListener).toHaveBeenCalledWith(
+      expect.any(Function),
+      { urls: ["<all_urls>"] },
+      ["requestHeaders", "extraHeaders"],
+    );
+    for (const name of ["beforeRedirect", "completed", "errorOccurred"]) {
+      expect(webRequestEvents[name].addListener).toHaveBeenCalledWith(
+        expect.any(Function),
+        { urls: ["<all_urls>"] },
+      );
+    }
+  });
+
+  it("adds a DNR rule from the side panel", async () => {
+    await import("../src/background");
+    const rule = {
+      id: 1,
+      condition: { regexFilter: "api" },
+      action: { type: "block" },
+    };
+    const sendResponse = vi.fn();
+
+    const result = runtimeListener(
+      { type: "rules:add", rule },
+      { url: "chrome-extension://test/sidepanel.html" },
+      sendResponse,
+    );
+
+    expect(result).toBe(true);
+    await vi.waitFor(() =>
+      expect(sendResponse).toHaveBeenCalledWith({ type: "rule", rule }),
+    );
+    expect(updateDynamicRules).toHaveBeenCalledWith({
+      addRules: [
+        {
+          id: 1,
+          condition: { regexFilter: "api" },
+          action: { type: "block" },
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ["content script", { tab: { id: 1 } as chrome.tabs.Tab }],
+    ["offscreen document", { url: "chrome-extension://test/offscreen.html" }],
+  ])("rejects rule adds from a %s", async (_name, sender) => {
+    await import("../src/background");
+    const sendResponse = vi.fn();
+
+    runtimeListener(
+      {
+        type: "rules:add",
+        rule: {
+          id: 1,
+          condition: { regexFilter: "api" },
+          action: { type: "block" },
+        },
+      },
+      sender,
+      sendResponse,
+    );
+
+    await vi.waitFor(() =>
+      expect(sendResponse).toHaveBeenCalledWith({
+        type: "error",
+        error: expect.any(String),
+      }),
+    );
+    expect(updateDynamicRules).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges a delay before correlating its capture broadcast", async () => {
+    storedRules = [
+      {
+        id: 9,
+        condition: { regexFilter: "api" },
+        action: { type: "delay", milliseconds: 50 },
+      },
+    ];
+    await import("../src/background");
+    const application = {
+      notificationId: "notice-1",
+      url: "https://api.test/users",
+      method: "POST",
+      initiator: "https://app.test",
+      timestamp: 1000,
+      appliedRules: [{ id: 9, type: "delay" }],
+    };
+    const sendResponse = vi.fn();
+
+    runtimeListener(
+      { type: "capture:page-application", application },
+      { tab: { id: 7 } as chrome.tabs.Tab, frameId: 0 },
+      sendResponse,
+    );
+
+    expect(sendResponse).toHaveBeenCalledWith({
+      type: "ack",
+      notificationId: "notice-1",
+    });
+    webRequestListeners.beforeRequest(
+      requestDetails("req-delay", "https://api.test/users"),
+    );
+    await webRequestListeners.completed({
+      ...requestDetails("req-delay", "https://api.test/users"),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: "200 OK",
+    });
+
+    await vi.waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith({
+        type: "capture:request",
+        capture: expect.objectContaining({
+          requestId: "req-delay",
+          appliedRules: [{ id: 9, type: "delay" }],
+          matchedRules: [{ id: 9, type: "delay" }],
+        }),
+      }),
+    );
+  });
+
+  it("recomputes matches and fills sender details for a page mock", async () => {
+    storedRules = [
+      {
+        id: 3,
+        condition: { regexFilter: "api" },
+        action: { type: "redirect", url: "https://target.test" },
+      },
+      {
+        id: 5,
+        condition: { regexFilter: "api" },
+        action: { type: "mock", body: "ok" },
+      },
+    ];
+    await import("../src/background");
+    const pageCapture = {
+      url: "https://api.test/mock",
+      method: "POST",
+      headers: [{ name: "content-type", value: "application/json" }],
+      body: { text: "{\"x\":1}" },
+      initiator: "https://app.test",
+      resourceType: "xmlhttprequest",
+      timestamp: 1000,
+      appliedRules: [{ id: 5, type: "mock" }],
+    };
+
+    runtimeListener(
+      { type: "capture:page", capture: pageCapture },
+      { tab: { id: 7 } as chrome.tabs.Tab, frameId: 2 },
+      vi.fn(),
+    );
+
+    await vi.waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith({
+        type: "capture:request",
+        capture: expect.objectContaining({
+          url: "https://api.test/mock",
+          tabId: 7,
+          frameId: 2,
+          matchedRules: [
+            { id: 3, type: "redirect" },
+            { id: 5, type: "mock" },
+          ],
+          appliedRules: [{ id: 5, type: "mock" }],
+        }),
+      }),
+    );
+  });
+
+  it.each(["capture:page", "capture:page-application"])(
+    "rejects %s without a tab sender",
+    async (type) => {
+      await import("../src/background");
+      const sendResponse = vi.fn();
+      const payload = type === "capture:page" ? "capture" : "application";
+
+      const result = runtimeListener(
+        { type, [payload]: {} },
+        {},
+        sendResponse,
+      );
+
+      expect(result).toBe(false);
+      expect(sendResponse).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
 });
