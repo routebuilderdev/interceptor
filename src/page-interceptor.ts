@@ -1,7 +1,11 @@
 import { BatchInterceptor } from "@mswjs/interceptors";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest";
-import type { PageApplication, PageCapture } from "./capture-types";
+import type {
+  CapturedBody,
+  PageApplication,
+  PageCapture,
+} from "./capture-types";
 import {
   selectPageRules,
   type InterceptorRule,
@@ -31,15 +35,18 @@ export function installPageInterceptor(options: PageInterceptorOptions) {
     interceptors: [new FetchInterceptor(), new XMLHttpRequestInterceptor()],
   });
 
+  async function requestBody(request: Request): Promise<CapturedBody | undefined> {
+    const method = request.method.toUpperCase();
+    return method === "GET" || method === "HEAD"
+      ? undefined
+      : { text: await request.clone().text() };
+  }
+
   async function captureRequest(
     request: Request,
     appliedRules: RuleSummary[],
   ): Promise<PageCapture> {
-    const method = request.method.toUpperCase();
-    const body =
-      method === "GET" || method === "HEAD"
-        ? undefined
-        : { text: await request.clone().text() };
+    const body = await requestBody(request);
     return {
       url: request.url,
       method: request.method,
@@ -77,7 +84,8 @@ export function installPageInterceptor(options: PageInterceptorOptions) {
         type: "xmlhttprequest",
         initiator: globalThis.location?.origin ?? "null",
       });
-      if (!mock && !delay) return;
+      const needsBody = !["GET", "HEAD"].includes(request.method.toUpperCase());
+      if (!mock && !delay && !needsBody) return;
 
       if (delay) {
         await sleep(delay.action.milliseconds);
@@ -109,13 +117,16 @@ export function installPageInterceptor(options: PageInterceptorOptions) {
         return;
       }
 
-      if (delay) {
+      if (delay || needsBody) {
+        const body = await requestBody(request);
+        if (request.signal.aborted) return;
         const acknowledged = await acknowledge({
           notificationId: crypto.randomUUID(),
           url: request.url,
           method: request.method,
           initiator: globalThis.location?.origin ?? "null",
           timestamp: Date.now(),
+          ...(body === undefined ? {} : { body }),
           appliedRules,
         });
         if (!acknowledged || request.signal.aborted) return;

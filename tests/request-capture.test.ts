@@ -294,6 +294,28 @@ describe("page application and capture correlation", () => {
     expect(emitted[1].appliedRules).toEqual([{ id: 10, type: "delay" }]);
   });
 
+  it("uses an acknowledged page body when webRequest cannot provide it", async () => {
+    const { capture, emitted } = harness();
+    capture.onPageApplication(
+      {
+        ...application("body-notice", 9, 1000),
+        appliedRules: [],
+        body: { text: "{\"hello\":\"world\"}" },
+      },
+      sender,
+    );
+    capture.onBeforeRequest({
+      ...details("req-body-fallback", "https://api.test/users"),
+      requestBody: { error: "Unknown error." },
+    });
+
+    await capture.onCompleted(
+      completed("req-body-fallback", "https://api.test/users"),
+    );
+
+    expect(emitted[0].body).toEqual({ text: "{\"hello\":\"world\"}" });
+  });
+
   it("expires an unmatched delay application after 30 seconds", async () => {
     const { capture, emitted } = harness([rule(9, "delay")]);
     capture.onPageApplication(application("old", 9, 1000), sender);

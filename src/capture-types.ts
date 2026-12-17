@@ -54,6 +54,7 @@ export interface PageApplication {
   method: string;
   initiator: string;
   timestamp: number;
+  body?: CapturedBody;
   appliedRules: RuleSummary[];
 }
 

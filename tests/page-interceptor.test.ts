@@ -111,6 +111,36 @@ describe("page interception", () => {
     expect(hits).toHaveLength(1);
   });
 
+  it("acknowledges a page-body fallback before an ordinary POST continues", async () => {
+    const { origin, hits } = await loopback();
+    const applications: PageApplication[] = [];
+    const interceptor = installPageInterceptor({
+      emitCapture: vi.fn(),
+      emitApplication: async (application) => {
+        applications.push(application);
+        expect(hits).toHaveLength(0);
+        return true;
+      },
+    });
+    cleanups.push(() => interceptor.dispose());
+    interceptor.setRules([]);
+
+    const response = await fetch(`${origin}/body`, {
+      method: "POST",
+      body: "payload",
+    });
+
+    expect(await response.text()).toBe("real response");
+    expect(applications).toHaveLength(1);
+    expect(applications[0]).toMatchObject({
+      url: `${origin}/body`,
+      method: "POST",
+      body: { text: "payload" },
+      appliedRules: [],
+    });
+    expect(hits).toHaveLength(1);
+  });
+
   it("applies delay before a mock and reports both applied rules", async () => {
     const captures: PageCapture[] = [];
     const emitApplication = vi.fn();

@@ -136,14 +136,14 @@ export function createRequestCapture({ getRules, emit }: CaptureDependencies) {
 
   function takeApplication(
     details: chrome.webRequest.OnBeforeRequestDetails,
-  ): RuleSummary[] {
+  ): PendingApplication | undefined {
     const key = applicationKey(
       { tabId: details.tabId, frameId: details.frameId },
       details.method,
       details.url,
     );
     const queue = applications.get(key);
-    if (!queue) return [];
+    if (!queue) return undefined;
     while (
       queue.length > 0 &&
       details.timeStamp - queue[0].timestamp > APPLICATION_TTL_MS
@@ -152,14 +152,18 @@ export function createRequestCapture({ getRules, emit }: CaptureDependencies) {
     }
     const application = queue.shift();
     if (queue.length === 0) applications.delete(key);
-    return application?.appliedRules ?? [];
+    return application;
   }
 
   function onBeforeRequest(
     details: chrome.webRequest.OnBeforeRequestDetails,
   ): void {
     const hop = createHop(details);
-    hop.appliedRules = takeApplication(details);
+    const application = takeApplication(details);
+    hop.appliedRules = application?.appliedRules ?? [];
+    if (application?.body && (!hop.body || hop.body.error)) {
+      hop.body = application.body;
+    }
     const state = requests.get(details.requestId) ?? {
       hops: [],
       pending: Promise.resolve(),
