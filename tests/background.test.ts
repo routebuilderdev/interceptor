@@ -468,6 +468,52 @@ describe("background lifecycle", () => {
     );
   });
 
+  it("cancels a recorded page application by notification ID", async () => {
+    storedRules = [
+      {
+        id: 9,
+        condition: { regexFilter: "api" },
+        action: { type: "delay", milliseconds: 50 },
+      },
+    ];
+    await import("../src/background");
+    const application = {
+      notificationId: "cancel-1",
+      url: "https://api.test/users",
+      method: "POST",
+      initiator: "https://app.test",
+      timestamp: 1000,
+      appliedRules: [{ id: 9, type: "delay" }],
+    };
+    runtimeListener(
+      { type: "capture:page-application", application },
+      { tab: { id: 7 } as chrome.tabs.Tab, frameId: 0 },
+      vi.fn(),
+    );
+
+    runtimeListener(
+      { type: "capture:page-application-cancel", notificationId: "cancel-1" },
+      { tab: { id: 7 } as chrome.tabs.Tab, frameId: 0 },
+      vi.fn(),
+    );
+    webRequestListeners.beforeRequest(
+      requestDetails("req-cancelled", "https://api.test/users"),
+    );
+    await webRequestListeners.completed({
+      ...requestDetails("req-cancelled", "https://api.test/users"),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: "200 OK",
+    });
+
+    await vi.waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith({
+        type: "capture:request",
+        capture: expect.objectContaining({ appliedRules: [] }),
+      }),
+    );
+  });
+
   it("recomputes matches and fills sender details for a page mock", async () => {
     storedRules = [
       {

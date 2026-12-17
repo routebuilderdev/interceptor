@@ -9,6 +9,7 @@ import type {
 } from "./capture-types";
 import {
   matchRules,
+  selectPageRules,
   type InterceptorRule,
   type RuleSummary,
 } from "./rules";
@@ -21,6 +22,7 @@ interface CaptureDependencies {
 interface RequestState {
   hops: RequestHop[];
   pending: Promise<void>;
+  matchedRulesError?: string;
 }
 
 interface PendingApplication extends PageApplication {
@@ -110,6 +112,10 @@ function uniqueRules(rules: RuleSummary[]): RuleSummary[] {
   });
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function createHop(
   details: chrome.webRequest.OnBeforeRequestDetails,
 ): RequestHop {
@@ -161,6 +167,7 @@ export function createRequestCapture({ getRules, emit }: CaptureDependencies) {
     const hop = createHop(details);
     const application = takeApplication(details);
     hop.appliedRules = application?.appliedRules ?? [];
+    if (hop.appliedRules.length > 0) hop.appliedRulesSource = "page";
     if (application?.body && (!hop.body || hop.body.error)) {
       hop.body = application.body;
     }
@@ -171,13 +178,35 @@ export function createRequestCapture({ getRules, emit }: CaptureDependencies) {
     state.hops.push(hop);
     requests.set(details.requestId, state);
     state.pending = state.pending.then(async () => {
-      const rules = await getRules();
-      hop.matchedRules = matchRules(rules, {
-        url: details.url,
-        method: details.method,
-        type: details.type,
-        ...(details.initiator === undefined ? {} : { initiator: details.initiator }),
-      });
+      try {
+        const rules = await getRules();
+        hop.matchedRules = matchRules(rules, {
+          url: details.url,
+          method: details.method,
+          type: details.type,
+          ...(details.initiator === undefined
+            ? {}
+            : { initiator: details.initiator }),
+        });
+        if (hop.appliedRules.length > 0) {
+          const { delay } = selectPageRules(rules, {
+            url: details.url,
+            method: details.method,
+            type: details.type,
+            ...(details.initiator === undefined
+              ? {}
+              : { initiator: details.initiator }),
+          });
+          hop.appliedRules = delay
+            ? hop.appliedRules.filter(
+                (rule) => rule.id === delay.id && rule.type === "delay",
+              )
+            : [];
+        }
+      } catch (error) {
+        hop.matchedRules = [];
+        state.matchedRulesError = errorMessage(error);
+      }
     });
   }
 
@@ -218,6 +247,14 @@ export function createRequestCapture({ getRules, emit }: CaptureDependencies) {
       hops: state.hops,
       matchedRules,
       appliedRules,
+      ...(state.hops.some(
+        (hop) => hop.appliedRulesSource === "page" && hop.appliedRules.length > 0,
+      )
+        ? { appliedRulesSource: "page" as const }
+        : {}),
+      ...(state.matchedRulesError === undefined
+        ? {}
+        : { matchedRulesError: state.matchedRulesError }),
       ...(error === undefined ? {} : { error }),
     });
   }
@@ -254,22 +291,59 @@ export function createRequestCapture({ getRules, emit }: CaptureDependencies) {
     applications.set(key, queue);
   }
 
+  function onPageApplicationCancel(
+    notificationId: string,
+    sender: PageSender,
+  ): void {
+    for (const [key, queue] of applications) {
+      const remaining = queue.filter(
+        (application) =>
+          application.notificationId !== notificationId ||
+          application.sender.tabId !== sender.tabId ||
+          application.sender.frameId !== sender.frameId,
+      );
+      if (remaining.length === 0) applications.delete(key);
+      else applications.set(key, remaining);
+    }
+  }
+
   async function onPageCapture(
     value: PageCapture,
     sender: PageSender,
   ): Promise<void> {
-    const rules = await getRules();
-    const matchedRules = matchRules(rules, {
-      url: value.url,
-      method: value.method,
-      type: value.resourceType,
-      initiator: value.initiator,
-    });
+    let matchedRules: RuleSummary[] = [];
+    let appliedRules = value.appliedRules;
+    let matchedRulesError: string | undefined;
+    try {
+      const rules = await getRules();
+      matchedRules = matchRules(rules, {
+        url: value.url,
+        method: value.method,
+        type: value.resourceType,
+        initiator: value.initiator,
+      });
+      const selected = selectPageRules(rules, {
+        url: value.url,
+        method: value.method,
+        type: value.resourceType,
+        initiator: value.initiator,
+      });
+      appliedRules = value.appliedRules.filter((rule) => {
+        if (rule.type === "mock") return rule.id === selected.mock?.id;
+        if (rule.type === "delay") return rule.id === selected.delay?.id;
+        return false;
+      });
+    } catch (error) {
+      appliedRules = [];
+      matchedRulesError = errorMessage(error);
+    }
     const hop: RequestHop = {
       ...value,
       tabId: sender.tabId,
       frameId: sender.frameId,
       matchedRules,
+      appliedRules,
+      ...(appliedRules.length > 0 ? { appliedRulesSource: "page" as const } : {}),
     };
     await emit({
       requestId: `page:${crypto.randomUUID()}`,
@@ -285,7 +359,9 @@ export function createRequestCapture({ getRules, emit }: CaptureDependencies) {
       timestamp: value.timestamp,
       hops: [hop],
       matchedRules,
-      appliedRules: value.appliedRules,
+      appliedRules,
+      ...(appliedRules.length > 0 ? { appliedRulesSource: "page" as const } : {}),
+      ...(matchedRulesError === undefined ? {} : { matchedRulesError }),
     });
   }
 
@@ -296,6 +372,7 @@ export function createRequestCapture({ getRules, emit }: CaptureDependencies) {
     onCompleted,
     onErrorOccurred,
     onPageApplication,
+    onPageApplicationCancel,
     onPageCapture,
   };
 }

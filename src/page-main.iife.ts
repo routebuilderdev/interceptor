@@ -22,11 +22,18 @@ function emitApplication(application: PageApplication): Promise<boolean> {
   });
 }
 
+function cancelApplication(notificationId: string): Promise<void> {
+  pendingApplications.delete(notificationId);
+  postToBridge({ type: "interceptor:application-cancel", notificationId });
+  return Promise.resolve();
+}
+
 const interceptor = installPageInterceptor({
   emitCapture(capture: PageCapture): void {
     postToBridge({ type: "interceptor:capture", capture });
   },
   emitApplication,
+  cancelApplication,
 });
 
 window.addEventListener("message", (event) => {

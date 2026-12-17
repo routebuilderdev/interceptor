@@ -252,6 +252,29 @@ describe("webRequest capture", () => {
     });
   });
 
+  it("emits a network capture with unavailable metadata when rule loading fails", async () => {
+    const emitted: CapturedRequest[] = [];
+    const capture = createRequestCapture({
+      getRules: async () => {
+        throw new Error("rules unavailable");
+      },
+      emit: async (value) => {
+        emitted.push(value);
+      },
+    });
+    capture.onBeforeRequest(details("req-rule-error", "https://api.test/race"));
+
+    await capture.onCompleted(
+      completed("req-rule-error", "https://api.test/race"),
+    );
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({
+      matchedRules: [],
+      matchedRulesError: "rules unavailable",
+    });
+  });
+
   it("waits for asynchronous rule loading before terminal emission", async () => {
     let resolveRules: ((rules: InterceptorRule[]) => void) | undefined;
     const emitted: CapturedRequest[] = [];
@@ -282,16 +305,31 @@ describe("page application and capture correlation", () => {
       rule(9, "delay"),
       rule(10, "delay"),
     ]);
-    capture.onPageApplication(application("notice-1", 9, 1000), sender);
-    capture.onPageApplication(application("notice-2", 10, 1001), sender);
-    capture.onBeforeRequest(details("req-delay-1", "https://api.test/users", 1010));
+    capture.onPageApplication(
+      { ...application("notice-1", 9, 1000), body: { text: "first" } },
+      sender,
+    );
+    capture.onPageApplication(
+      { ...application("notice-2", 9, 1001), body: { text: "second" } },
+      sender,
+    );
+    capture.onBeforeRequest({
+      ...details("req-delay-1", "https://api.test/users", 1010),
+      requestBody: { error: "Unknown error." },
+    });
     await capture.onCompleted(completed("req-delay-1", "https://api.test/users"));
-    capture.onBeforeRequest(details("req-delay-2", "https://api.test/users", 1011));
+    capture.onBeforeRequest({
+      ...details("req-delay-2", "https://api.test/users", 1011),
+      requestBody: { error: "Unknown error." },
+    });
     await capture.onCompleted(completed("req-delay-2", "https://api.test/users"));
 
     expect(emitted).toHaveLength(2);
+    expect(emitted[0].body).toEqual({ text: "first" });
     expect(emitted[0].appliedRules).toEqual([{ id: 9, type: "delay" }]);
-    expect(emitted[1].appliedRules).toEqual([{ id: 10, type: "delay" }]);
+    expect(emitted[0].appliedRulesSource).toBe("page");
+    expect(emitted[1].body).toEqual({ text: "second" });
+    expect(emitted[1].appliedRules).toEqual([{ id: 9, type: "delay" }]);
   });
 
   it("uses an acknowledged page body when webRequest cannot provide it", async () => {
@@ -316,11 +354,80 @@ describe("page application and capture correlation", () => {
     expect(emitted[0].body).toEqual({ text: "{\"hello\":\"world\"}" });
   });
 
+  it("removes a cancelled application before an identical retry", async () => {
+    const { capture, emitted } = harness([rule(9, "delay")]);
+    capture.onPageApplication(application("cancel-me", 9, 1000), sender);
+    capture.onPageApplicationCancel("cancel-me", sender);
+    capture.onBeforeRequest(details("req-retry", "https://api.test/users", 1010));
+    await capture.onCompleted(completed("req-retry", "https://api.test/users"));
+
+    expect(emitted[0].appliedRules).toEqual([]);
+  });
+
+  it("drops page-reported rules that are not the selected registered delay", async () => {
+    const { capture, emitted } = harness([rule(9, "delay")]);
+    capture.onPageApplication(application("forged", 999, 1000), sender);
+    capture.onBeforeRequest(details("req-forged", "https://api.test/users", 1010));
+    await capture.onCompleted(completed("req-forged", "https://api.test/users"));
+
+    expect(emitted[0].matchedRules).toEqual([{ id: 9, type: "delay" }]);
+    expect(emitted[0].appliedRules).toEqual([]);
+  });
+
   it("expires an unmatched delay application after 30 seconds", async () => {
     const { capture, emitted } = harness([rule(9, "delay")]);
     capture.onPageApplication(application("old", 9, 1000), sender);
     capture.onBeforeRequest(details("req-late", "https://api.test/users", 31001));
     await capture.onCompleted(completed("req-late", "https://api.test/users"));
+
+    expect(emitted[0].appliedRules).toEqual([]);
+  });
+
+  it("emits a synthetic capture with unavailable metadata when rule loading fails", async () => {
+    const emitted: CapturedRequest[] = [];
+    const capture = createRequestCapture({
+      getRules: async () => {
+        throw new Error("rules unavailable");
+      },
+      emit: async (value) => {
+        emitted.push(value);
+      },
+    });
+    const pageCapture: PageCapture = {
+      url: "https://api.test/mock",
+      method: "POST",
+      headers: [],
+      body: { text: "payload" },
+      initiator: "https://app.test",
+      resourceType: "xmlhttprequest",
+      timestamp: 1000,
+      appliedRules: [{ id: 5, type: "mock" }],
+    };
+
+    await capture.onPageCapture(pageCapture, sender);
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({
+      matchedRules: [],
+      appliedRules: [],
+      matchedRulesError: "rules unavailable",
+    });
+  });
+
+  it("drops forged applied IDs from a synthetic page capture", async () => {
+    const { capture, emitted } = harness([rule(5, "mock")]);
+    const pageCapture: PageCapture = {
+      url: "https://api.test/mock",
+      method: "POST",
+      headers: [],
+      body: { text: "payload" },
+      initiator: "https://app.test",
+      resourceType: "xmlhttprequest",
+      timestamp: 1000,
+      appliedRules: [{ id: 999, type: "mock" }],
+    };
+
+    await capture.onPageCapture(pageCapture, sender);
 
     expect(emitted[0].appliedRules).toEqual([]);
   });
@@ -354,6 +461,7 @@ describe("page application and capture correlation", () => {
         { id: 5, type: "mock" },
       ],
       appliedRules: [{ id: 5, type: "mock" }],
+      appliedRulesSource: "page",
     });
     expect(emitted[0].requestId).toMatch(/^page:/);
     expect(emitted[0].hops).toHaveLength(1);

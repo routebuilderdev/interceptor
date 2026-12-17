@@ -414,6 +414,7 @@ test("loads the extension and connects its panel, database, and native host", as
         headers: { "content-type": "application/json", "x-mock": "xhr" },
       }),
       makeRule(105, "/delay", { type: "delay", milliseconds: 100 }),
+      makeRule(108, "/xhr-abort", { type: "delay", milliseconds: 500 }),
       makeRule(106, "/block", { type: "block" }),
       makeRule(107, "/map-source", {
         type: "mapLocal",
@@ -573,6 +574,26 @@ test("loads the extension and connects its panel, database, and native host", as
       type: "delay",
     });
     expect(serverHits.filter((hit) => hit.path === "/delay")).toHaveLength(1);
+
+    const xhrAbortOutcome = await page.evaluate(async (url) => {
+      return new Promise<string>((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", url);
+        xhr.onabort = () => resolve("aborted");
+        xhr.onerror = () => resolve("error");
+        xhr.onload = () => resolve("completed");
+        setTimeout(() => xhr.abort(), 50);
+        xhr.send();
+      });
+    }, `${fixtureOrigin}/xhr-abort`);
+    expect(xhrAbortOutcome).toBe("aborted");
+    await page.waitForTimeout(600);
+    expect(serverHits.filter((hit) => hit.path === "/xhr-abort")).toHaveLength(0);
+    expect(
+      (await readCaptures()).filter(
+        (capture) => capture.url === `${fixtureOrigin}/xhr-abort`,
+      ),
+    ).toHaveLength(0);
 
     const blockError = await page.evaluate(async (url) => {
       try {

@@ -27,8 +27,8 @@ Implement GitHub issue #7 with a Manifest V3 architecture that really supports t
 
 - Base the branch on merged `origin/main`; preserve the existing native messaging and offscreen behavior.
 - Keep Chrome 116 as the minimum version. MAIN-world manifest content scripts and the required webRequest features are available at that baseline.
-- Treat sidepanel rule messages and page capture messages as separate trust domains. Only the extension side panel may add rules. Content scripts may submit capture data but may never register rules or invoke native messaging.
-- Page-originated capture events are untrusted diagnostics until later capture assembly correlates them; T6a does not persist them or give them privileged side effects.
+- Treat sidepanel rule messages and page capture messages as separate trust domains. Only the extension side panel may add registered DNR/storage rules. Content scripts may submit capture data but may never register rules or invoke native messaging.
+- Window messages are unauthenticated: a page can forge or replay them and can alter its own JavaScript behavior, but cannot change DNR, stored rules, or native messaging. Acknowledgements are timing coordination, not proof of origin. All page-derived applied metadata is untrusted diagnostics marked `appliedRulesSource: "page"` and revalidated against the background's currently selected registered rules before use.
 - Preserve request bodies and headers without assuming UTF-8. Provide readable text when possible and base64 for raw bytes.
 - Every new non-trivial branch is tested at a Chrome/runtime, fetch/XHR, or storage seam rather than through implementation internals.
 
@@ -85,7 +85,7 @@ Normalize form data and raw body parts at the event boundary. Raw bytes become b
 Match observed requests against the stored rule registry using the shared regex/method/resource-type condition. Capture metadata distinguishes:
 
 - `matchedRules`: local rule conditions that match the observed request. This is Requestly-style metadata, not a claim about conflicts with other extensions.
-- `appliedRules`: rules the page interceptor itself applied.
+- `appliedRules`: page-reported rule application, restricted to the currently selected registered mock/delay IDs and always accompanied by `appliedRulesSource: "page"` when nonempty. It is diagnostic metadata, never proof for a privileged decision.
 - `finalUrl` or modified final headers where Chrome exposes the observed result.
 
 Broadcast completed request objects as `capture:request` runtime messages for extension pages. No listener is required; absence of a sidepanel receiver is not an error.
@@ -95,11 +95,11 @@ Broadcast completed request objects as `capture:request` runtime messages for ex
 Register two content scripts for HTTP(S), all frames, at `document_start`:
 
 1. An ISOLATED bridge reads rule storage, forwards only mock/delay rules to the MAIN world, updates them on `chrome.storage.onChanged`, and relays page capture messages to the background.
-2. A MAIN-world entry applies `@mswjs/interceptors` with its browser preset (`FetchInterceptor` + `XMLHttpRequestInterceptor`). The bridge uses namespaced window messages; the page cannot use them to add rules or reach native messaging.
+2. A MAIN-world entry applies `@mswjs/interceptors` with its browser preset (`FetchInterceptor` + `XMLHttpRequestInterceptor`). The bridge uses namespaced window messages that are not trusted or authenticated; they cannot add registered DNR/storage rules or reach native messaging.
 
 On each intercepted request, the MAIN entry uses the same condition matcher with `xmlhttprequest` as the resource type and `location.origin` as initiator. It applies the selected delay before continuing or mocking. Before a delay-only request continues, MAIN sends a small application notification containing a unique notification ID, URL, method, initiator, timestamp, and the selected rule IDs; it does not emit a second capture.
 
-MAIN awaits the bridge/background acknowledgement before allowing the real request to continue, eliminating the otherwise likely race between `window.postMessage` and `webRequest`. The background records the application synchronously and answers with the same notification ID. MAIN rechecks abortion after the acknowledgement and fails open after a 250 ms acknowledgement timeout, in which case the request proceeds without claiming an applied delay.
+MAIN awaits the bridge/background acknowledgement before allowing the real request to continue, eliminating the otherwise likely race between `window.postMessage` and `webRequest`. The background records the application synchronously and answers with the same notification ID. MAIN rechecks abortion after the acknowledgement and fails open after a 250 ms acknowledgement timeout, in which case the request proceeds without claiming an applied delay. Timeout, acknowledgement failure, or post-notification abortion sends a cancellation with the same notification ID; the background removes only the matching tab/frame application so a late acknowledgement or identical retry cannot inherit stale delay/body metadata.
 
 The background keeps short-lived FIFO pending-application queues keyed by tab/frame/method/URL. The next matching `onBeforeRequest` associates the notification with Chrome's `requestId`, so the terminal webRequest capture records the page-reported delay in `appliedRules` without duplicate captures. Entries expire after 30 seconds (six times the maximum delay) and are also purged during later event handling, preventing a cancelled page request from annotating an unrelated later request. This is best-effort correlation, not a shared browser request ID: identical concurrent requests use FIFO order and normally share the same selected rules, but no cross-context correlation mechanism can prove one-to-one identity under every rule-change/timing race.
 

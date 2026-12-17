@@ -42,6 +42,17 @@ export function installContentBridge(): void {
     }
 
     if (
+      message.type === "interceptor:application-cancel" &&
+      typeof message.notificationId === "string"
+    ) {
+      void chrome.runtime.sendMessage({
+        type: "capture:page-application-cancel",
+        notificationId: message.notificationId,
+      });
+      return;
+    }
+
+    if (
       message.type === "interceptor:application" &&
       isRecord(message.application) &&
       typeof message.application.notificationId === "string"

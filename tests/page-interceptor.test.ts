@@ -87,6 +87,25 @@ describe("page interception", () => {
     });
   });
 
+  it("preserves non-UTF-8 mock request bodies as base64", async () => {
+    const captures: PageCapture[] = [];
+    const interceptor = installPageInterceptor({
+      emitCapture: (capture) => captures.push(capture),
+      emitApplication: vi.fn(),
+    });
+    cleanups.push(() => interceptor.dispose());
+    interceptor.setRules([rule({ type: "mock", body: "ok" })]);
+
+    await fetch("https://api.test/binary-mock", {
+      method: "POST",
+      body: Uint8Array.from([255, 254]),
+    });
+
+    expect(captures[0].body).toEqual({
+      raw: [{ bytesBase64: "//4=" }],
+    });
+  });
+
   it("acknowledges a delay before the real request reaches the server", async () => {
     const { origin, hits } = await loopback();
     const applications: PageApplication[] = [];
@@ -139,6 +158,29 @@ describe("page interception", () => {
       appliedRules: [],
     });
     expect(hits).toHaveLength(1);
+  });
+
+  it("preserves non-UTF-8 network fallback bodies as base64", async () => {
+    const { origin } = await loopback();
+    const applications: PageApplication[] = [];
+    const interceptor = installPageInterceptor({
+      emitCapture: vi.fn(),
+      emitApplication: async (application) => {
+        applications.push(application);
+        return true;
+      },
+    });
+    cleanups.push(() => interceptor.dispose());
+    interceptor.setRules([]);
+
+    await fetch(`${origin}/binary-fallback`, {
+      method: "POST",
+      body: Uint8Array.from([255, 254]),
+    });
+
+    expect(applications[0].body).toEqual({
+      raw: [{ bytesBase64: "//4=" }],
+    });
   });
 
   it("applies delay before a mock and reports both applied rules", async () => {
@@ -201,6 +243,55 @@ describe("page interception", () => {
 
     expect(hits).toHaveLength(0);
     expect(emitApplication).not.toHaveBeenCalled();
+  });
+
+  it("cancels a late application acknowledgement", async () => {
+    const { origin } = await loopback();
+    let notificationId = "";
+    const cancelApplication = vi.fn(async () => undefined);
+    const interceptor = installPageInterceptor({
+      emitCapture: vi.fn(),
+      emitApplication: (application) => {
+        notificationId = application.notificationId;
+        return new Promise<boolean>(() => undefined);
+      },
+      cancelApplication,
+    });
+    cleanups.push(() => interceptor.dispose());
+    interceptor.setRules([rule({ type: "delay", milliseconds: 1 })]);
+
+    await fetch(`${origin}/late-ack`);
+
+    expect(cancelApplication).toHaveBeenCalledWith(notificationId);
+  });
+
+  it("cancels an application when aborted while acknowledgement is pending", async () => {
+    const { origin, hits } = await loopback();
+    let notificationId = "";
+    let resolveApplication: ((accepted: boolean) => void) | undefined;
+    const cancelApplication = vi.fn(async () => undefined);
+    const interceptor = installPageInterceptor({
+      emitCapture: vi.fn(),
+      emitApplication: (application) => {
+        notificationId = application.notificationId;
+        return new Promise<boolean>((resolve) => {
+          resolveApplication = resolve;
+        });
+      },
+      cancelApplication,
+    });
+    cleanups.push(() => interceptor.dispose());
+    interceptor.setRules([rule({ type: "delay", milliseconds: 0 })]);
+    const controller = new AbortController();
+
+    const pending = fetch(`${origin}/abort-ack`, { signal: controller.signal });
+    await vi.waitFor(() => expect(notificationId).not.toBe(""));
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    resolveApplication?.(true);
+
+    expect(cancelApplication).toHaveBeenCalledWith(notificationId);
+    expect(hits).toHaveLength(0);
   });
 
   it("fails open when rule matching throws unexpectedly", async () => {

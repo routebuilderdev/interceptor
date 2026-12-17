@@ -112,6 +112,14 @@ function validateCondition(value: unknown): void {
   if (!isRecord(value) || typeof value.regexFilter !== "string") {
     throw new Error("Rule condition requires regexFilter");
   }
+  const supportedKeys = new Set([
+    "regexFilter",
+    "requestMethods",
+    "resourceTypes",
+  ]);
+  if (Object.keys(value).some((key) => !supportedKeys.has(key))) {
+    throw new Error("Rule condition contains unsupported fields");
+  }
   if (
     value.regexFilter.length === 0 ||
     !/^[\x00-\x7f]+$/.test(value.regexFilter)
@@ -354,7 +362,7 @@ export function createRuleService({ storage, dnr }: RuleServiceDependencies) {
     return cachedRules;
   }
 
-  async function addRule(value: unknown): Promise<InterceptorRule> {
+  async function addRuleSerialized(value: unknown): Promise<InterceptorRule> {
     const rule = validateRule(value);
     const rules = await getRules();
     if (rules.some((existing) => existing.id === rule.id)) {
@@ -386,6 +394,16 @@ export function createRuleService({ storage, dnr }: RuleServiceDependencies) {
 
     cachedRules = [...rules, rule];
     return rule;
+  }
+
+  let operation = Promise.resolve();
+  function addRule(value: unknown): Promise<InterceptorRule> {
+    const result = operation.then(() => addRuleSerialized(value));
+    operation = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
   }
 
   return { getRules, addRule };

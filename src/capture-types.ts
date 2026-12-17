@@ -28,6 +28,7 @@ export interface RequestHop {
   redirectUrl?: string;
   matchedRules: RuleSummary[];
   appliedRules: RuleSummary[];
+  appliedRulesSource?: "page";
 }
 
 export interface CapturedRequest {
@@ -45,6 +46,8 @@ export interface CapturedRequest {
   hops: RequestHop[];
   matchedRules: RuleSummary[];
   appliedRules: RuleSummary[];
+  appliedRulesSource?: "page";
+  matchedRulesError?: string;
   error?: string;
 }
 

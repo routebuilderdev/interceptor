@@ -176,6 +176,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (messageType === "capture:page-application-cancel") {
+    const notificationId = (message as Record<string, unknown>).notificationId;
+    if (
+      typeof sender.tab?.id !== "number" ||
+      typeof notificationId !== "string"
+    ) {
+      return false;
+    }
+    requestCapture.onPageApplicationCancel(notificationId, {
+      tabId: sender.tab.id,
+      frameId: sender.frameId ?? 0,
+    });
+    sendResponse({ type: "ack", notificationId, cancelled: true });
+    return false;
+  }
+
   if (messageType === "capture:page") {
     const capture = (message as Record<string, unknown>).capture;
     if (typeof sender.tab?.id !== "number" || !isPageCapture(capture)) {

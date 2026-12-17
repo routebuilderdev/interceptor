@@ -136,6 +136,18 @@ describe("rule validation and DNR translation", () => {
       ),
     ],
     [
+      "unsupported condition fields",
+      makeRule(
+        { type: "block" },
+        {
+          condition: {
+            regexFilter: "api",
+            initiatorDomains: ["example.com"],
+          } as InterceptorRule["condition"],
+        },
+      ),
+    ],
+    [
       "unknown action",
       makeRule(
         { type: "block" },
@@ -222,6 +234,74 @@ describe("rule service", () => {
       removeRuleIds: [1],
     });
     await expect(service.getRules()).resolves.toEqual([]);
+  });
+
+  it("keeps both rules when different IDs are added concurrently", async () => {
+    const chrome = chromeDouble();
+    const service = createRuleService(chrome);
+    const first = makeRule({ type: "block" }, { id: 1 });
+    const second = makeRule(
+      { type: "redirect", url: "https://target.test" },
+      { id: 2 },
+    );
+
+    await Promise.all([service.addRule(first), service.addRule(second)]);
+
+    expect(chrome.rules()).toEqual([first, second]);
+    expect(chrome.dnr.updateDynamicRules).toHaveBeenCalledWith({
+      addRules: [toDnrRule(first)],
+    });
+    expect(chrome.dnr.updateDynamicRules).toHaveBeenCalledWith({
+      addRules: [toDnrRule(second)],
+    });
+  });
+
+  it("allows exactly one success when the same ID is added concurrently", async () => {
+    const chrome = chromeDouble();
+    const service = createRuleService(chrome);
+    const first = makeRule({ type: "block" });
+    const second = makeRule({ type: "redirect", url: "https://target.test" });
+
+    const results = await Promise.allSettled([
+      service.addRule(first),
+      service.addRule(second),
+    ]);
+
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    expect(chrome.rules()).toHaveLength(1);
+    expect(chrome.dnr.updateDynamicRules).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a successful add when a concurrent add fails and later adds continue", async () => {
+    const chrome = chromeDouble();
+    const originalSet = chrome.storage.set.getMockImplementation();
+    chrome.storage.set.mockImplementation(async (items) => {
+      if ((items.rules as InterceptorRule[]).some((rule) => rule.id === 2)) {
+        throw new Error("second add failed");
+      }
+      await originalSet?.(items);
+    });
+    const service = createRuleService(chrome);
+    const first = makeRule({ type: "block" }, { id: 1 });
+    const second = makeRule({ type: "block" }, { id: 2 });
+    const third = makeRule({ type: "block" }, { id: 3 });
+
+    const results = await Promise.allSettled([
+      service.addRule(first),
+      service.addRule(second),
+    ]);
+    expect(results[0].status).toBe("fulfilled");
+    expect(results[1].status).toBe("rejected");
+    await service.addRule(third);
+
+    expect(chrome.rules()).toEqual([first, third]);
+    expect(chrome.dnr.updateDynamicRules).toHaveBeenCalledWith({
+      removeRuleIds: [2],
+    });
+    expect(chrome.dnr.updateDynamicRules).not.toHaveBeenCalledWith({
+      removeRuleIds: [1],
+    });
   });
 });
 

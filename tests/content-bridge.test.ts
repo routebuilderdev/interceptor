@@ -156,6 +156,20 @@ describe("content bridge", () => {
     });
   });
 
+  it("relays application cancellation to the background", async () => {
+    await import("../src/content-bridge.iife");
+
+    emitWindow({
+      type: "interceptor:application-cancel",
+      notificationId: "cancel-1",
+    });
+
+    expect(sendMessage).toHaveBeenCalledWith({
+      type: "capture:page-application-cancel",
+      notificationId: "cancel-1",
+    });
+  });
+
   it("ignores messages from another window", async () => {
     await import("../src/content-bridge.iife");
 
