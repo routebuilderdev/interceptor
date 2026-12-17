@@ -31,6 +31,13 @@ export interface InterceptorRule {
   action: RuleAction;
 }
 
+export type MockRule = Omit<InterceptorRule, "action"> & {
+  action: Extract<RuleAction, { type: "mock" }>;
+};
+export type DelayRule = Omit<InterceptorRule, "action"> & {
+  action: Extract<RuleAction, { type: "delay" }>;
+};
+
 export interface RuleSummary {
   id: number;
   type: RuleAction["type"];
@@ -326,11 +333,11 @@ export function matchRules(
 export function selectPageRules(
   rules: readonly InterceptorRule[],
   details: RequestMatchDetails,
-): { mock?: InterceptorRule; delay?: InterceptorRule } {
+): { mock?: MockRule; delay?: DelayRule } {
   const matches = matchingRules(rules, details);
   return {
-    mock: matches.find((rule) => rule.action.type === "mock"),
-    delay: matches.find((rule) => rule.action.type === "delay"),
+    mock: matches.find((rule): rule is MockRule => rule.action.type === "mock"),
+    delay: matches.find((rule): rule is DelayRule => rule.action.type === "delay"),
   };
 }
 
