@@ -6,6 +6,7 @@ import {
   type Worker,
 } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { createServer, type Server } from "node:http";
 import {
   mkdtempSync,
   mkdirSync,
@@ -15,6 +16,8 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { CapturedRequest } from "../../src/capture-types";
+import type { InterceptorRule } from "../../src/rules";
 
 process.env.PW_CHROMIUM_ATTACH_TO_OTHER = "1";
 
@@ -99,6 +102,14 @@ test("loads the extension and connects its panel, database, and native host", as
     path.join(root, ".test-results", "chromium-profile-"),
   );
   let context: BrowserContext | undefined;
+  let fixtureServer: Server | undefined;
+  let fixtureOrigin = "";
+  const serverHits: Array<{
+    path: string;
+    method: string;
+    body: string;
+    headers: Record<string, string | string[] | undefined>;
+  }> = [];
 
   const launch = () => {
     const extensionPath = path.join(root, "dist");
@@ -115,6 +126,50 @@ test("loads the extension and connects its panel, database, and native host", as
   };
 
   try {
+    fixtureServer = createServer((request, response) => {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        const pathName = new URL(request.url ?? "/", "http://fixture.test")
+          .pathname;
+        serverHits.push({
+          path: pathName,
+          method: request.method ?? "GET",
+          body,
+          headers: { ...request.headers },
+        });
+        if (pathName === "/fixture") {
+          response.writeHead(200, { "content-type": "text/html" });
+          response.end("<html><body>Interceptor fixture</body></html>");
+          return;
+        }
+        if (pathName === "/echo") {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              method: request.method,
+              headers: request.headers,
+              body,
+            }),
+          );
+          return;
+        }
+        response.writeHead(200, { "content-type": "text/plain" });
+        response.end(`${pathName} response`);
+      });
+    });
+    await new Promise<void>((resolve) =>
+      fixtureServer?.listen(0, "127.0.0.1", resolve),
+    );
+    const fixtureAddress = fixtureServer.address();
+    if (!fixtureAddress || typeof fixtureAddress === "string") {
+      throw new Error("Fixture server did not bind a port");
+    }
+    fixtureOrigin = `http://127.0.0.1:${fixtureAddress.port}`;
+
     const nativeDirectory = path.join(profile, "NativeMessagingHosts");
     mkdirSync(nativeDirectory, { recursive: true });
     const nativeManifest = JSON.parse(
@@ -287,6 +342,285 @@ test("loads the extension and connects its panel, database, and native host", as
       .poll(() => extensionContextCount(serviceWorker, "offscreen.html"))
       .toBe(1);
 
+    await panelPage.evaluate(() => {
+      const testWindow = window as unknown as {
+        __t6aCaptures: CapturedRequest[];
+      };
+      testWindow.__t6aCaptures = [];
+      chrome.runtime.onMessage.addListener((message) => {
+        if (message.type === "capture:request") {
+          testWindow.__t6aCaptures.push(message.capture as CapturedRequest);
+        }
+      });
+    });
+    const readCaptures = () =>
+      panelPage.evaluate(() => {
+        const testWindow = window as unknown as {
+          __t6aCaptures?: CapturedRequest[];
+        };
+        return testWindow.__t6aCaptures ?? [];
+      });
+    const captureFor = async (url: string): Promise<CapturedRequest> => {
+      await expect
+        .poll(async () =>
+          (await readCaptures()).some((capture) => capture.url === url),
+        )
+        .toBe(true);
+      const capture = (await readCaptures()).find(
+        (candidate) => candidate.url === url,
+      );
+      if (!capture) throw new Error(`No capture for ${url}`);
+      return capture;
+    };
+    const addRule = async (rule: InterceptorRule) => {
+      const response = await panelPage.evaluate(
+        async (ruleValue) =>
+          chrome.runtime.sendMessage({ type: "rules:add", rule: ruleValue }),
+        rule,
+      );
+      expect(response).toMatchObject({ type: "rule", rule });
+    };
+    const makeRule = (
+      id: number,
+      pathSuffix: string,
+      action: InterceptorRule["action"],
+    ): InterceptorRule => ({
+      id,
+      condition: { regexFilter: `${pathSuffix}$` },
+      action,
+    });
+    const rules: InterceptorRule[] = [
+      makeRule(101, "/redirect-source", {
+        type: "redirect",
+        url: `${fixtureOrigin}/redirect-target`,
+      }),
+      makeRule(102, "/echo", {
+        type: "modifyHeaders",
+        requestHeaders: [
+          { header: "x-interceptor", operation: "set", value: "modified" },
+        ],
+      }),
+      makeRule(103, "/mock-fetch", {
+        type: "mock",
+        body: "{\"source\":\"fetch\"}",
+        status: 201,
+        statusText: "Created",
+        headers: { "content-type": "application/json", "x-mock": "fetch" },
+      }),
+      makeRule(104, "/mock-xhr", {
+        type: "mock",
+        body: "{\"source\":\"xhr\"}",
+        status: 202,
+        headers: { "content-type": "application/json", "x-mock": "xhr" },
+      }),
+      makeRule(105, "/delay", { type: "delay", milliseconds: 100 }),
+      makeRule(108, "/xhr-abort", { type: "delay", milliseconds: 500 }),
+      makeRule(106, "/block", { type: "block" }),
+      makeRule(107, "/map-source", {
+        type: "mapLocal",
+        url: `${fixtureOrigin}/map-target`,
+      }),
+    ];
+    for (const rule of rules) await addRule(rule);
+
+    const dynamicRuleIds = await serviceWorker.evaluate(async () => {
+      const rules = await chrome.declarativeNetRequest.getDynamicRules();
+      return rules.map((rule) => rule.id).sort((a, b) => a - b);
+    });
+    expect(dynamicRuleIds).toEqual([101, 102, 106, 107]);
+
+    await page.addInitScript(() => {
+      const testWindow = window as unknown as { __t6aReady?: boolean };
+      testWindow.__t6aReady = false;
+      window.addEventListener("message", (event) => {
+        const data = event.data as { type?: string } | null;
+        if (data?.type === "interceptor:ready") testWindow.__t6aReady = true;
+      });
+    });
+    await page.goto(`${fixtureOrigin}/fixture`);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const testWindow = window as unknown as { __t6aReady?: boolean };
+          return testWindow.__t6aReady === true;
+        }),
+      )
+      .toBe(true);
+
+    const redirectText = await page.evaluate(async (url) => {
+      const response = await fetch(url);
+      return response.text();
+    }, `${fixtureOrigin}/redirect-source`);
+    expect(redirectText).toBe("/redirect-target response");
+    const redirectCapture = await captureFor(`${fixtureOrigin}/redirect-source`);
+    expect(redirectCapture.finalUrl).toBe(`${fixtureOrigin}/redirect-target`);
+    expect(redirectCapture.hops.length).toBeGreaterThanOrEqual(2);
+    expect(redirectCapture.matchedRules).toContainEqual({
+      id: 101,
+      type: "redirect",
+    });
+    expect(
+      (await readCaptures()).filter(
+        (capture) => capture.url === `${fixtureOrigin}/redirect-source`,
+      ),
+    ).toHaveLength(1);
+
+    const echo = await page.evaluate(async (url) => {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-original": "yes" },
+        body: "{\"hello\":\"world\"}",
+      });
+      return response.json() as Promise<{
+        method: string;
+        headers: Record<string, string>;
+        body: string;
+      }>;
+    }, `${fixtureOrigin}/echo`);
+    expect(echo.method).toBe("POST");
+    expect(echo.headers["x-interceptor"]).toBe("modified");
+    expect(echo.body).toBe("{\"hello\":\"world\"}");
+    const modifiedCapture = await captureFor(`${fixtureOrigin}/echo`);
+    expect(modifiedCapture).toMatchObject({
+      url: `${fixtureOrigin}/echo`,
+      finalUrl: `${fixtureOrigin}/echo`,
+      method: "POST",
+      tabId: expect.any(Number),
+      frameId: 0,
+      initiator: fixtureOrigin,
+      resourceType: "xmlhttprequest",
+      timestamp: expect.any(Number),
+      requestId: expect.any(String),
+      matchedRules: [{ id: 102, type: "modifyHeaders" }],
+      appliedRules: [],
+    });
+    expect(modifiedCapture.tabId).toBeGreaterThan(0);
+    expect(modifiedCapture.body?.text).toBe("{\"hello\":\"world\"}");
+    expect(modifiedCapture.headers).toContainEqual({
+      name: "x-interceptor",
+      value: "modified",
+    });
+
+    const fetchMock = await page.evaluate(async (url) => {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{\"mock\":true}",
+      });
+      return {
+        status: response.status,
+        statusText: response.statusText,
+        mockHeader: response.headers.get("x-mock"),
+        body: await response.text(),
+      };
+    }, `${fixtureOrigin}/mock-fetch`);
+    expect(fetchMock).toEqual({
+      status: 201,
+      statusText: "Created",
+      mockHeader: "fetch",
+      body: "{\"source\":\"fetch\"}",
+    });
+    const fetchMockCapture = await captureFor(`${fixtureOrigin}/mock-fetch`);
+    expect(fetchMockCapture.body?.text).toBe("{\"mock\":true}");
+    expect(fetchMockCapture.appliedRules).toContainEqual({
+      id: 103,
+      type: "mock",
+    });
+    expect(serverHits.filter((hit) => hit.path === "/mock-fetch")).toHaveLength(0);
+
+    const xhrMock = await page.evaluate(
+      (url) =>
+        new Promise<{ status: number; body: string; mockHeader: string }>(
+          (resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open("POST", url);
+            xhr.setRequestHeader("content-type", "application/json");
+            xhr.onload = () => {
+              resolve({
+                status: xhr.status,
+                body: xhr.responseText,
+                mockHeader: xhr.getResponseHeader("x-mock") ?? "",
+              });
+            };
+            xhr.onerror = () => reject(new Error("XHR failed"));
+            xhr.send("{\"xhr\":true}");
+          },
+        ),
+      `${fixtureOrigin}/mock-xhr`,
+    );
+    expect(xhrMock).toEqual({
+      status: 202,
+      body: "{\"source\":\"xhr\"}",
+      mockHeader: "xhr",
+    });
+    const xhrMockCapture = await captureFor(`${fixtureOrigin}/mock-xhr`);
+    expect(xhrMockCapture.body?.text).toBe("{\"xhr\":true}");
+    expect(xhrMockCapture.appliedRules).toContainEqual({
+      id: 104,
+      type: "mock",
+    });
+    expect(serverHits.filter((hit) => hit.path === "/mock-xhr")).toHaveLength(0);
+
+    const delayStarted = Date.now();
+    const delayText = await page.evaluate(async (url) => {
+      const response = await fetch(url);
+      return response.text();
+    }, `${fixtureOrigin}/delay`);
+    expect(delayText).toBe("/delay response");
+    expect(Date.now() - delayStarted).toBeGreaterThanOrEqual(75);
+    const delayCapture = await captureFor(`${fixtureOrigin}/delay`);
+    expect(delayCapture.appliedRules).toContainEqual({
+      id: 105,
+      type: "delay",
+    });
+    expect(serverHits.filter((hit) => hit.path === "/delay")).toHaveLength(1);
+
+    const xhrAbortOutcome = await page.evaluate(async (url) => {
+      return new Promise<string>((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", url);
+        xhr.onabort = () => resolve("aborted");
+        xhr.onerror = () => resolve("error");
+        xhr.onload = () => resolve("completed");
+        setTimeout(() => xhr.abort(), 50);
+        xhr.send();
+      });
+    }, `${fixtureOrigin}/xhr-abort`);
+    expect(xhrAbortOutcome).toBe("aborted");
+    await page.waitForTimeout(600);
+    expect(serverHits.filter((hit) => hit.path === "/xhr-abort")).toHaveLength(0);
+    expect(
+      (await readCaptures()).filter(
+        (capture) => capture.url === `${fixtureOrigin}/xhr-abort`,
+      ),
+    ).toHaveLength(0);
+
+    const blockError = await page.evaluate(async (url) => {
+      try {
+        await fetch(url);
+        return "";
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    }, `${fixtureOrigin}/block`);
+    expect(blockError).toContain("Failed to fetch");
+    const blockCapture = await captureFor(`${fixtureOrigin}/block`);
+    expect(blockCapture.error).toContain("BLOCKED");
+    expect(blockCapture.matchedRules).toContainEqual({ id: 106, type: "block" });
+    expect(serverHits.filter((hit) => hit.path === "/block")).toHaveLength(0);
+
+    const mapText = await page.evaluate(async (url) => {
+      const response = await fetch(url);
+      return response.text();
+    }, `${fixtureOrigin}/map-source`);
+    expect(mapText).toBe("/map-target response");
+    const mapCapture = await captureFor(`${fixtureOrigin}/map-source`);
+    expect(mapCapture.finalUrl).toBe(`${fixtureOrigin}/map-target`);
+    expect(mapCapture.matchedRules).toContainEqual({
+      id: 107,
+      type: "mapLocal",
+    });
+
     if (process.env.NATIVE_IDLE_SOAK === "1") {
       const idleNativePid = Number(readFileSync(nativePidPath, "utf8"));
       await new Promise((resolve) => setTimeout(resolve, 600_000));
@@ -310,6 +644,12 @@ test("loads the extension and connects its panel, database, and native host", as
     expect(browserErrors).toEqual([]);
   } finally {
     await context?.close();
+    if (fixtureServer?.listening) {
+      fixtureServer.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        fixtureServer?.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
     rmSync(profile, { recursive: true, force: true });
   }
 });
