@@ -29,6 +29,22 @@ describe("extension manifest", () => {
       type: "module",
     });
     expect(manifest.side_panel).toEqual({ default_path: "sidepanel.html" });
+    expect(manifest.content_scripts).toEqual([
+      {
+        matches: ["http://*/*", "https://*/*"],
+        js: ["src/content-bridge.iife.ts"],
+        run_at: "document_start",
+        all_frames: true,
+        world: "ISOLATED",
+      },
+      {
+        matches: ["http://*/*", "https://*/*"],
+        js: ["src/page-main.iife.ts"],
+        run_at: "document_start",
+        all_frames: true,
+        world: "MAIN",
+      },
+    ]);
     expect(manifest.commands._execute_action.suggested_key.default).toBe(
       "Ctrl+Shift+I",
     );
